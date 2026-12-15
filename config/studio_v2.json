@@ -1,0 +1,80 @@
+{
+  "version": "2.0.0",
+  "local_llm": {
+    "provider": "openai_compatible",
+    "base_url": "http://127.0.0.1:8000/v1",
+    "default_model": "tenet",
+    "timeout_sec": 180,
+    "roles": {
+      "copywriting": {
+        "model": "tenet",
+        "full_name": "Tenet-gemma-4-26B-A4B-it-Abliterated-Unslop-v2-MLX-4bit",
+        "temperature": 0.7
+      },
+      "analysis": {
+        "model": "qwen4-35b",
+        "temperature": 0.4
+      },
+      "routing": {
+        "model": "qwen3.8-flash-next",
+        "temperature": 0.2
+      }
+    },
+    "fallback_order": {
+      "copywriting": ["tenet", "qwen4-35b"],
+      "analysis": ["qwen4-35b", "tenet"],
+      "routing": ["qwen3.8-flash-next", "tenet"]
+    }
+  },
+  "local_image": {
+    "provider": "openai_images_compatible",
+    "base_url": "http://127.0.0.1:8189/v1",
+    "endpoint": "/images/generations",
+    "fast_model": "z-image-turbo",
+    "hq_model": "qwen-image-2.1-uncensored",
+    "fast_attempts_limit": 4,
+    "max_local_attempts": 10,
+    "builtin_fallback_unlock_after": 10,
+    "timeout_sec": 300,
+    "size_presets": {
+      "16:9": "1280x720",
+      "9:16": "768x1344",
+      "3:4": "768x1024",
+      "1:1": "1024x1024",
+      "21:9": "1344x576"
+    }
+  },
+  "video_providers": {
+    "default": "chatcut_mcp",
+    "chatcut_mcp": {
+      "models": ["minimax-h3", "minimax-h3-max", "seedance-2-5", "kling-4"],
+      "default_model": "minimax-h3",
+      "require_cost_estimate": true,
+      "require_user_confirmation": true
+    },
+    "minimax_h3_api": {
+      "base_url": "https://api.minimax.chat/v1",
+      "default_model": "MiniMax-Hailuo-2.3",
+      "submit_endpoint": "/video_generation",
+      "query_endpoint": "/query/video_generation"
+    },
+    "manual_batch_export": {
+      "supported_targets": ["seedance", "kling", "veo", "minimax_h3"]
+    }
+  },
+  "audio": {
+    "sample_rate": 44100,
+    "channels": 2,
+    "spatial_presets": {
+      "indoor_wooden": "highpass=f=90,lowpass=f=12000,aecho=0.8:0.88:18:0.18",
+      "cave_echo": "highpass=f=110,lowpass=f=9500,aecho=0.8:0.85:55|95:0.35|0.22",
+      "open_field": "highpass=f=100,lowpass=f=10500,aecho=0.8:0.9:12:0.06",
+      "courtyard_night": "highpass=f=95,lowpass=f=10000,aecho=0.8:0.88:32:0.15",
+      "studio_clean": "highpass=f=80,lowpass=f=16000"
+    }
+  },
+  "editor_adapters": {
+    "default": "chatcut_mcp",
+    "supported": ["chatcut_mcp", "fcpxml", "jianying_manifest"]
+  }
+}

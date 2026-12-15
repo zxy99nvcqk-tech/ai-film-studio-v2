@@ -1,0 +1,8 @@
+.env
+*.log
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+01_PROJECTS/
+tmp/
