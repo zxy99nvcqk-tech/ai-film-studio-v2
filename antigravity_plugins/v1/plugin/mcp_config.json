@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "ai-film-studio-v1": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp_app/dist/server.cjs"
+      ]
+    }
+  }
+}

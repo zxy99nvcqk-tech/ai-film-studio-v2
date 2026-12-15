@@ -1,0 +1,12 @@
+{
+  "name": "ai-film-studio-v2",
+  "displayName": "AI 短剧 V2",
+  "version": "2.0.0",
+  "description": "AI 短剧生产力系统 V2（路线 A 2.0）：云端导演 + 本地 8000 文案 / 8189 生图 + 十次抽卡熔断门禁 + ChatCut/MiniMax H3 动态视频路由 + 空间声场 + FCPXML/剪映导出。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/ai-film-v2 测一个 1 镜头 5 秒样片：唐代书生深夜提灯推开古宅木门，先本地生图+ChatCut估价不扣费",
+    "/ai-film-v2 新建并筹备一部古风志怪动态短剧（按十次本地生图门禁执行）",
+    "打开 AI 短剧 V2 面板检查本地 8000/8189/FFmpeg 状态与项目台账"
+  ]
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="12" y="12" width="104" height="104" rx="22" fill="#0F191C" stroke="#3FB8A8" stroke-width="4"/>
+  <path d="M26 36 L102 36 L102 48 L26 48 Z" fill="#3FB8A8"/>
+  <path d="M36 36 L44 48 M56 36 L64 48 M76 36 L84 48" stroke="#0F191C" stroke-width="4" stroke-linecap="round"/>
+  <rect x="26" y="54" width="76" height="44" rx="8" fill="#16282D" stroke="#3FB8A8" stroke-width="2"/>
+  <text x="64" y="84" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="800" fill="#A6F4E8">V2</text>
+  <circle cx="96" cy="24" r="5" fill="#F5B841"/>
+</svg>

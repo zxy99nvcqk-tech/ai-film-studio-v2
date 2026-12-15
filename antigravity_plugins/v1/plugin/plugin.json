@@ -1,0 +1,12 @@
+{
+  "name": "ai-film-studio-v1",
+  "displayName": "AI 短剧 V1",
+  "version": "1.0.0",
+  "description": "AI 短剧生产力系统 V1（只读挂载原版 14 位电影大师方法论、剧本/分镜规范、工作流模板与静态参考出图协议，对原 V1 仓库零改动）。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/ai-film-v1 用 V1 原版 14 位电影大师流程筹备一部古风志怪短片",
+    "/ai-film-v1 查看并复用 V1 角色四视图与道具防穿帮规范",
+    "打开 AI 短剧 V1 面板浏览 14 位大师手册与项目模板"
+  ]
+}
