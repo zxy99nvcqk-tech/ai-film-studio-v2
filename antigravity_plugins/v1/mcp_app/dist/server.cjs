@@ -37487,6 +37487,14 @@ function resolveV1Root() {
   return import_node_path.default.resolve(raw || DEFAULT_V1_ROOT);
 }
 var V1_ROOT = resolveV1Root();
+var VIDEO_PROD_ROOT = import_node_path.default.resolve(V1_ROOT, "..");
+var EXTRA_ALLOWED_BASES = [
+  V1_ROOT,
+  import_node_path.default.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy"),
+  import_node_path.default.join(VIDEO_PROD_ROOT, "00_voice_profile"),
+  import_node_path.default.join(VIDEO_PROD_ROOT, "tools", "VoiceStudio"),
+  import_node_path.default.join(VIDEO_PROD_ROOT, "tools")
+];
 function asJsonToolResult(obj) {
   return {
     content: [{ type: "text", text: JSON.stringify(obj, null, 2) }],
@@ -37514,7 +37522,17 @@ function readTextSafe(filePath, maxChars = 4e4) {
 }
 function safeRelPath(relPath) {
   const rel = String(relPath || "").trim();
-  if (!rel || import_node_path.default.isAbsolute(rel)) return null;
+  if (!rel) return null;
+  if (rel.startsWith("prod:")) {
+    const sub = rel.slice(5);
+    if (!sub || import_node_path.default.isAbsolute(sub)) return null;
+    const resolved2 = import_node_path.default.resolve(VIDEO_PROD_ROOT, sub);
+    const allowed = EXTRA_ALLOWED_BASES.slice(1).some(
+      (base) => resolved2 === base || resolved2.startsWith(base + import_node_path.default.sep)
+    );
+    return allowed ? resolved2 : null;
+  }
+  if (import_node_path.default.isAbsolute(rel)) return null;
   const resolved = import_node_path.default.resolve(V1_ROOT, rel);
   if (resolved !== V1_ROOT && !resolved.startsWith(V1_ROOT + import_node_path.default.sep)) {
     return null;
@@ -37598,6 +37616,58 @@ function collectV1Overview() {
       readable: true
     }))
   }));
+  const extraTools = [];
+  const anatomySkill = import_node_path.default.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy", "SKILL.md");
+  if (import_node_fs.default.existsSync(anatomySkill)) {
+    extraTools.push({
+      name: "\u673A\u68B0\u89E3\u5256\u53EF\u89C6\u5316\u5F15\u64CE \xB7 anatomy/SKILL.md",
+      rel_path: "prod:.agents/skills/anatomy/SKILL.md",
+      kind: "anatomy",
+      readable: true
+    });
+  }
+  const anatomyReadme = import_node_path.default.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy", "README.md");
+  if (import_node_fs.default.existsSync(anatomyReadme)) {
+    extraTools.push({
+      name: "anatomy/README.md",
+      rel_path: "prod:.agents/skills/anatomy/README.md",
+      kind: "anatomy",
+      readable: true
+    });
+  }
+  const voiceScripts = import_node_path.default.join(VIDEO_PROD_ROOT, "00_voice_profile", "RECORDING_SCRIPTS.md");
+  if (import_node_fs.default.existsSync(voiceScripts)) {
+    extraTools.push({
+      name: "\u58F0\u7EB9\u53C2\u8003\u5F55\u97F3\u7A3F \xB7 RECORDING_SCRIPTS.md",
+      rel_path: "prod:00_voice_profile/RECORDING_SCRIPTS.md",
+      kind: "voice",
+      readable: true
+    });
+  }
+  const voiceSamples = listDirSafe(import_node_path.default.join(VIDEO_PROD_ROOT, "00_voice_profile")).filter((f2) => f2.isFile() && /\.(wav|mp3)$/i.test(f2.name)).map((f2) => ({
+    name: `\u58F0\u7EB9\u6837\u672C \xB7 ${f2.name}`,
+    rel_path: `prod:00_voice_profile/${f2.name}`,
+    kind: "audio",
+    readable: false
+  }));
+  const voiceStudioReadme = import_node_path.default.join(VIDEO_PROD_ROOT, "tools", "VoiceStudio", "README.md");
+  if (import_node_fs.default.existsSync(voiceStudioReadme)) {
+    extraTools.push({
+      name: "VoiceStudio \u672C\u5730\u58F0\u7EB9\u5DE5\u5177 \xB7 README.md",
+      rel_path: "prod:tools/VoiceStudio/README.md",
+      kind: "voice",
+      readable: true
+    });
+  }
+  const minimaxVoicePy = import_node_path.default.join(VIDEO_PROD_ROOT, "tools", "minimax_voice.py");
+  if (import_node_fs.default.existsSync(minimaxVoicePy)) {
+    extraTools.push({
+      name: "MiniMax \u914D\u97F3\u811A\u672C \xB7 minimax_voice.py",
+      rel_path: "prod:tools/minimax_voice.py",
+      kind: "voice",
+      readable: true
+    });
+  }
   return {
     v1_root: V1_ROOT,
     exists,
@@ -37607,7 +37677,8 @@ function collectV1Overview() {
     workflows,
     templates,
     core_docs: coreDocs,
-    projects
+    projects,
+    extra_tools: [...extraTools, ...voiceSamples]
   };
 }
 var server = new McpServer({
@@ -37644,7 +37715,7 @@ K3(
     title: "AI \u77ED\u5267 V1",
     description: "\u6253\u5F00\u300CAI \u77ED\u5267 V1\u300D\u53EA\u8BFB\u9762\u677F\uFF1A\u6D4F\u89C8\u539F\u7248 14 \u4F4D\u7535\u5F71\u5927\u5E08\u65B9\u6CD5\u8BBA\u3001\u5DE5\u4F5C\u6D41\u6A21\u677F\u3001\u6838\u5FC3\u6587\u6863\u4E0E V1 \u9879\u76EE\u6587\u4EF6\uFF08\u5BF9\u539F V1 \u4ED3\u5E93\u96F6\u6539\u52A8\uFF09\u3002",
     inputSchema: {
-      tab: external_exports.enum(["masters", "workflows", "projects"]).optional()
+      tab: external_exports.enum(["masters", "workflows", "projects", "tools"]).optional()
     },
     _meta: {
       ui: {
@@ -37709,7 +37780,7 @@ K3(
     if (!import_node_fs.default.existsSync(target) || !import_node_fs.default.statSync(target).isFile()) {
       return asJsonToolResult({ ok: false, error: `\u6587\u4EF6\u4E0D\u5B58\u5728: ${rel_path}` });
     }
-    if (!/\.(md|json|txt|yaml|yml)$/i.test(target)) {
+    if (!/\.(md|json|txt|yaml|yml|py)$/i.test(target)) {
       return asJsonToolResult({
         ok: false,
         error: `\u8BE5\u6587\u4EF6\u4E3A\u6253\u5305\u538B\u7F29\u5305/\u975E\u7EAF\u6587\u672C\u683C\u5F0F\uFF08${import_node_path.default.basename(target)}\uFF09\uFF0C\u8BF7\u5728 Finder \u4E2D\u6309\u9700\u67E5\u9605\u6216\u6539\u9009 .md/.json \u6587\u6863\u3002`

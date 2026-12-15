@@ -36,6 +36,14 @@ function resolveV1Root() {
 }
 
 const V1_ROOT = resolveV1Root();
+const VIDEO_PROD_ROOT = path.resolve(V1_ROOT, "..");
+const EXTRA_ALLOWED_BASES = [
+  V1_ROOT,
+  path.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy"),
+  path.join(VIDEO_PROD_ROOT, "00_voice_profile"),
+  path.join(VIDEO_PROD_ROOT, "tools", "VoiceStudio"),
+  path.join(VIDEO_PROD_ROOT, "tools"),
+];
 
 function asJsonToolResult(obj) {
   return {
@@ -65,7 +73,17 @@ function readTextSafe(filePath, maxChars = 40000) {
 
 function safeRelPath(relPath) {
   const rel = String(relPath || "").trim();
-  if (!rel || path.isAbsolute(rel)) return null;
+  if (!rel) return null;
+  if (rel.startsWith("prod:")) {
+    const sub = rel.slice(5);
+    if (!sub || path.isAbsolute(sub)) return null;
+    const resolved = path.resolve(VIDEO_PROD_ROOT, sub);
+    const allowed = EXTRA_ALLOWED_BASES.slice(1).some(
+      (base) => resolved === base || resolved.startsWith(base + path.sep)
+    );
+    return allowed ? resolved : null;
+  }
+  if (path.isAbsolute(rel)) return null;
   const resolved = path.resolve(V1_ROOT, rel);
   if (resolved !== V1_ROOT && !resolved.startsWith(V1_ROOT + path.sep)) {
     return null;
@@ -172,6 +190,62 @@ function collectV1Overview() {
         })),
     }));
 
+  // 4. 机械解剖 (Anatomy) & 声纹工具 (VoiceStudio / 00_voice_profile)
+  const extraTools = [];
+  const anatomySkill = path.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy", "SKILL.md");
+  if (fs.existsSync(anatomySkill)) {
+    extraTools.push({
+      name: "机械解剖可视化引擎 · anatomy/SKILL.md",
+      rel_path: "prod:.agents/skills/anatomy/SKILL.md",
+      kind: "anatomy",
+      readable: true,
+    });
+  }
+  const anatomyReadme = path.join(VIDEO_PROD_ROOT, ".agents", "skills", "anatomy", "README.md");
+  if (fs.existsSync(anatomyReadme)) {
+    extraTools.push({
+      name: "anatomy/README.md",
+      rel_path: "prod:.agents/skills/anatomy/README.md",
+      kind: "anatomy",
+      readable: true,
+    });
+  }
+  const voiceScripts = path.join(VIDEO_PROD_ROOT, "00_voice_profile", "RECORDING_SCRIPTS.md");
+  if (fs.existsSync(voiceScripts)) {
+    extraTools.push({
+      name: "声纹参考录音稿 · RECORDING_SCRIPTS.md",
+      rel_path: "prod:00_voice_profile/RECORDING_SCRIPTS.md",
+      kind: "voice",
+      readable: true,
+    });
+  }
+  const voiceSamples = listDirSafe(path.join(VIDEO_PROD_ROOT, "00_voice_profile"))
+    .filter((f) => f.isFile() && /\.(wav|mp3)$/i.test(f.name))
+    .map((f) => ({
+      name: `声纹样本 · ${f.name}`,
+      rel_path: `prod:00_voice_profile/${f.name}`,
+      kind: "audio",
+      readable: false,
+    }));
+  const voiceStudioReadme = path.join(VIDEO_PROD_ROOT, "tools", "VoiceStudio", "README.md");
+  if (fs.existsSync(voiceStudioReadme)) {
+    extraTools.push({
+      name: "VoiceStudio 本地声纹工具 · README.md",
+      rel_path: "prod:tools/VoiceStudio/README.md",
+      kind: "voice",
+      readable: true,
+    });
+  }
+  const minimaxVoicePy = path.join(VIDEO_PROD_ROOT, "tools", "minimax_voice.py");
+  if (fs.existsSync(minimaxVoicePy)) {
+    extraTools.push({
+      name: "MiniMax 配音脚本 · minimax_voice.py",
+      rel_path: "prod:tools/minimax_voice.py",
+      kind: "voice",
+      readable: true,
+    });
+  }
+
   return {
     v1_root: V1_ROOT,
     exists,
@@ -182,6 +256,7 @@ function collectV1Overview() {
     templates,
     core_docs: coreDocs,
     projects,
+    extra_tools: [...extraTools, ...voiceSamples],
   };
 }
 
@@ -224,7 +299,7 @@ registerAppTool(
     description:
       "打开「AI 短剧 V1」只读面板：浏览原版 14 位电影大师方法论、工作流模板、核心文档与 V1 项目文件（对原 V1 仓库零改动）。",
     inputSchema: {
-      tab: z.enum(["masters", "workflows", "projects"]).optional(),
+      tab: z.enum(["masters", "workflows", "projects", "tools"]).optional(),
     },
     _meta: {
       ui: {
@@ -293,7 +368,7 @@ registerAppTool(
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
       return asJsonToolResult({ ok: false, error: `文件不存在: ${rel_path}` });
     }
-    if (!/\.(md|json|txt|yaml|yml)$/i.test(target)) {
+    if (!/\.(md|json|txt|yaml|yml|py)$/i.test(target)) {
       return asJsonToolResult({
         ok: false,
         error: `该文件为打包压缩包/非纯文本格式（${path.basename(target)}），请在 Finder 中按需查阅或改选 .md/.json 文档。`,

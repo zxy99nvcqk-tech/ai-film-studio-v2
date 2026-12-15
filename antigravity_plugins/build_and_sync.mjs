@@ -73,6 +73,7 @@ const TARGETS = [
     <button type="button" class="tab-btn active" data-tab="masters">14 位电影大师</button>
     <button type="button" class="tab-btn" data-tab="workflows">工作流与模板</button>
     <button type="button" class="tab-btn" data-tab="projects">V1 项目文件</button>
+    <button type="button" class="tab-btn" data-tab="tools">机械解剖 &amp; 声纹工具</button>
   </div>
 
   <div class="split">

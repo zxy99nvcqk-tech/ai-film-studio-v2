@@ -129,7 +129,7 @@ function renderItemButtons(items, emptyText) {
   return items
     .map((item) => {
       const sel = state.selectedRelPath === item.rel_path ? "selected" : "";
-      const tag = item.readable ? "MD/JSON" : "ZIP 包";
+      const tag = item.readable ? "文本/代码" : (item.kind === "audio" ? "音频样本" : "ZIP 包");
       return `<button type="button" class="item-btn ${sel}" data-rel="${escapeHtml(item.rel_path)}">
         <span>${escapeHtml(item.name)}</span>
         <span class="item-tag">${escapeHtml(tag)}</span>
@@ -184,6 +184,9 @@ function renderListAndPreview() {
           })
           .join("")
       : '<div class="muted">暂无模板</div>';
+  } else if (state.activeTab === "tools") {
+    listHtml += '<div class="group-title">机械解剖 (Anatomy) &amp; 声纹工具 (VoiceStudio)</div>';
+    listHtml += renderItemButtons(ov.extra_tools, "未检测到 Anatomy 或 VoiceStudio 文件");
   } else {
     listHtml += '<div class="group-title">V1 已有项目（01_PROJECTS）</div>';
     const projItems = [];
