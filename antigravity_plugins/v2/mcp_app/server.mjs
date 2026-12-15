@@ -262,9 +262,9 @@ registerAppTool(
   server,
   "open_ai_film_v2",
   {
-    title: "AI 短剧 V2",
+    title: "短剧·动态生片V2",
     description:
-      "打开「AI 短剧 V2」控制面板：检查 8000/8189/FFmpeg 探活、浏览或新建短剧项目、查看十次抽卡熔断台账并生成阶段 13–15 零费用计划。",
+      "打开「短剧·动态生片V2」控制面板：检查 8000/8189/FFmpeg 探活、浏览或新建短剧项目、查看十次抽卡熔断台账并生成阶段 13–15 零费用计划。",
     inputSchema: {
       slug: z.string().optional(),
       tab: z.enum(["shots", "plans", "env"]).optional(),
@@ -275,8 +275,8 @@ registerAppTool(
       },
       "com.google.antigravity/ui": {
         entrypoints: [
-          { type: "aux_pane", title: "AI 短剧 V2" },
-          { type: "global", title: "AI 短剧 V2" },
+          { type: "aux_pane", title: "短剧·动态生片V2" },
+          { type: "global", title: "短剧·动态生片V2" },
         ],
       },
     },

@@ -37689,8 +37689,8 @@ K3(
   server,
   "open_ai_film_v2",
   {
-    title: "AI \u77ED\u5267 V2",
-    description: "\u6253\u5F00\u300CAI \u77ED\u5267 V2\u300D\u63A7\u5236\u9762\u677F\uFF1A\u68C0\u67E5 8000/8189/FFmpeg \u63A2\u6D3B\u3001\u6D4F\u89C8\u6216\u65B0\u5EFA\u77ED\u5267\u9879\u76EE\u3001\u67E5\u770B\u5341\u6B21\u62BD\u5361\u7194\u65AD\u53F0\u8D26\u5E76\u751F\u6210\u9636\u6BB5 13\u201315 \u96F6\u8D39\u7528\u8BA1\u5212\u3002",
+    title: "\u77ED\u5267\xB7\u52A8\u6001\u751F\u7247V2",
+    description: "\u6253\u5F00\u300C\u77ED\u5267\xB7\u52A8\u6001\u751F\u7247V2\u300D\u63A7\u5236\u9762\u677F\uFF1A\u68C0\u67E5 8000/8189/FFmpeg \u63A2\u6D3B\u3001\u6D4F\u89C8\u6216\u65B0\u5EFA\u77ED\u5267\u9879\u76EE\u3001\u67E5\u770B\u5341\u6B21\u62BD\u5361\u7194\u65AD\u53F0\u8D26\u5E76\u751F\u6210\u9636\u6BB5 13\u201315 \u96F6\u8D39\u7528\u8BA1\u5212\u3002",
     inputSchema: {
       slug: external_exports.string().optional(),
       tab: external_exports.enum(["shots", "plans", "env"]).optional()
@@ -37701,8 +37701,8 @@ K3(
       },
       "com.google.antigravity/ui": {
         entrypoints: [
-          { type: "aux_pane", title: "AI \u77ED\u5267 V2" },
-          { type: "global", title: "AI \u77ED\u5267 V2" }
+          { type: "aux_pane", title: "\u77ED\u5267\xB7\u52A8\u6001\u751F\u7247V2" },
+          { type: "global", title: "\u77ED\u5267\xB7\u52A8\u6001\u751F\u7247V2" }
         ]
       }
     }

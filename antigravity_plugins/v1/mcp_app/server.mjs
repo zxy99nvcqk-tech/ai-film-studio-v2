@@ -295,9 +295,9 @@ registerAppTool(
   server,
   "open_ai_film_v1",
   {
-    title: "AI 短剧 V1",
+    title: "短剧·大师静态V1",
     description:
-      "打开「AI 短剧 V1」只读面板：浏览原版 14 位电影大师方法论、工作流模板、核心文档与 V1 项目文件（对原 V1 仓库零改动）。",
+      "打开「短剧·大师静态V1」只读面板：浏览原版 14 位电影大师方法论、工作流模板、机械解剖与声纹工具及 V1 项目文件（对原 V1 仓库零改动）。",
     inputSchema: {
       tab: z.enum(["masters", "workflows", "projects", "tools"]).optional(),
     },
@@ -307,8 +307,8 @@ registerAppTool(
       },
       "com.google.antigravity/ui": {
         entrypoints: [
-          { type: "aux_pane", title: "AI 短剧 V1" },
-          { type: "global", title: "AI 短剧 V1" },
+          { type: "aux_pane", title: "短剧·大师静态V1" },
+          { type: "global", title: "短剧·大师静态V1" },
         ],
       },
     },

@@ -1,6 +1,6 @@
 {
   "name": "ai-film-studio-v1",
-  "displayName": "AI 短剧 V1",
+  "displayName": "短剧·大师静态V1",
   "version": "1.0.0",
   "description": "AI 短剧生产力系统 V1（只读挂载原版 14 位电影大师方法论、剧本/分镜规范、工作流模板与静态参考出图协议，对原 V1 仓库零改动）。",
   "logo": "assets/logo.svg",

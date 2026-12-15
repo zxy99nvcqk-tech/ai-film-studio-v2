@@ -1,6 +1,6 @@
 {
   "name": "ai-film-studio-v2",
-  "displayName": "AI 短剧 V2",
+  "displayName": "短剧·动态生片V2",
   "version": "2.0.0",
   "description": "AI 短剧生产力系统 V2（路线 A 2.0）：云端导演 + 本地 8000 文案 / 8189 生图 + 十次抽卡熔断门禁 + ChatCut/MiniMax H3 动态视频路由 + 空间声场 + FCPXML/剪映导出。",
   "logo": "assets/logo.svg",
