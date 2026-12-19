@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .audio_pipeline import build_audio_plan
+from .audio_pipeline import build_audio_plan, build_subtitles_srt, run_spatial_audio
 from .config import load_studio_config
 from .editor_bridge import export_timeline
 from .local_image import (
@@ -20,9 +20,9 @@ from .local_image import (
     generate_asset_attempt,
     record_attempt_review,
 )
-from .local_llm import chat, check_llm_health
+from .local_llm import chat, check_llm_health, expand_shot_prompts
 from .project import init_v2_project
-from .video_router import get_video_provider
+from .video_router import get_video_provider, load_shot_list
 
 
 def _find_binary(name: str) -> str | None:
@@ -134,9 +134,67 @@ def _cmd_video_plan(args: argparse.Namespace) -> int:
 def _cmd_audio_plan(args: argparse.Namespace) -> int:
     cfg = load_studio_config()
     ffmpeg_bin = _find_binary("ffmpeg") or "ffmpeg"
-    res = build_audio_plan(Path(args.project_dir), cfg=cfg, ffmpeg_bin=ffmpeg_bin)
+    res = build_audio_plan(
+        Path(args.project_dir),
+        project_id=args.project_id,
+        cfg=cfg,
+        ffmpeg_bin=ffmpeg_bin,
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
+
+
+def _cmd_audio_render(args: argparse.Namespace) -> int:
+    cfg = load_studio_config()
+    ffmpeg_bin = _find_binary("ffmpeg") or "ffmpeg"
+    res = run_spatial_audio(
+        Path(args.project_dir),
+        cfg=cfg,
+        ffmpeg_bin=ffmpeg_bin,
+        strict=args.strict,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_build_srt(args: argparse.Namespace) -> int:
+    cfg = load_studio_config()
+    res = build_subtitles_srt(Path(args.project_dir), use_llm=args.use_llm, cfg=cfg)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_expand_shots(args: argparse.Namespace) -> int:
+    cfg = load_studio_config()
+    pdir = Path(args.project_dir).resolve()
+    shots = load_shot_list(pdir)
+    vb_path = pdir / "visual_bible.md"
+    visual_bible = vb_path.read_text(encoding="utf-8") if vb_path.is_file() else ""
+    res = expand_shot_prompts(shots, visual_bible=visual_bible, cfg=cfg)
+
+    out_dir = pdir / "07_assets"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_path = out_dir / "expanded_shots_raw.txt"
+    content = str(res.get("content") or "")
+    raw_path.write_text(content, encoding="utf-8")
+    res["raw_output_path"] = str(raw_path)
+
+    stripped = content.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3:
+            stripped = "\n".join(lines[1:-1]).strip()
+    try:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, (list, dict)):
+            json_path = out_dir / "expanded_shots.json"
+            json_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            res["json_output_path"] = str(json_path)
+    except Exception:
+        pass
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
 
 
 def _cmd_export_timeline(args: argparse.Namespace) -> int:
@@ -199,6 +257,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ap = sub.add_parser("audio-plan", help="Generate Stage 14 spatial FFmpeg & ChatCut audio plan")
     p_ap.add_argument("--project-dir", required=True)
+    p_ap.add_argument("--project-id", default="<CHATCUT_PROJECT_ID>")
+
+    p_ar = sub.add_parser("audio-render", help="Run FFmpeg spatial room processing on existing raw WAVs")
+    p_ar.add_argument("--project-dir", required=True)
+    p_ar.add_argument("--strict", action="store_true", help="Fail if any raw WAV is missing")
+
+    p_srt = sub.add_parser("build-srt", help="Generate 08_audio/subtitles.srt from shot_list.json")
+    p_srt.add_argument("--project-dir", required=True)
+    p_srt.add_argument("--use-llm", action="store_true", help="Refine SRT formatting with local LLM")
+
+    p_es = sub.add_parser("expand-shots", help="Expand shot prompts using local copywriting LLM")
+    p_es.add_argument("--project-dir", required=True)
 
     p_et = sub.add_parser("export-timeline", help="Export Stage 15 timeline (chatcut_mcp/fcpxml/jianying_manifest)")
     p_et.add_argument("--project-dir", required=True)
@@ -220,6 +290,9 @@ def main(argv: list[str] | None = None) -> int:
         "img-gate": _cmd_img_gate,
         "video-plan": _cmd_video_plan,
         "audio-plan": _cmd_audio_plan,
+        "audio-render": _cmd_audio_render,
+        "build-srt": _cmd_build_srt,
+        "expand-shots": _cmd_expand_shots,
         "export-timeline": _cmd_export_timeline,
     }
     return dispatch[args.command](args)

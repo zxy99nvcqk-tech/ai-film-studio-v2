@@ -256,6 +256,123 @@ def generate_asset_attempt(
     return record
 
 
+def _resolve_candidate_path(project_dir: Path, raw_path: str) -> Path | None:
+    text = str(raw_path or "").strip()
+    if not text:
+        return None
+    cand = Path(text)
+    if cand.is_file():
+        return cand.resolve()
+    if not cand.is_absolute():
+        rel_cand = Path(project_dir) / cand
+        if rel_cand.is_file():
+            return rel_cand.resolve()
+    return None
+
+
+def resolve_asset_file(project_dir: Path, asset_id: str) -> Path | None:
+    """Resolve the actual on-disk canonical file for an asset_id across manifest, ledger, and 07_assets."""
+    pdir = Path(project_dir)
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return None
+
+    manifest_path = pdir / "asset_manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+        if isinstance(manifest, dict):
+            for section in ("characters", "props", "scenes"):
+                entries = manifest.get(section)
+                if isinstance(entries, dict) and isinstance(entries.get(aid), dict):
+                    resolved = _resolve_candidate_path(pdir, str(entries[aid].get("canonical_path") or ""))
+                    if resolved is not None:
+                        return resolved
+
+    ledger_path = pdir / "07_assets" / "attempts" / f"{aid}.json"
+    if ledger_path.is_file():
+        try:
+            ledger_data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        except Exception:
+            ledger_data = {}
+        if isinstance(ledger_data, dict):
+            resolved = _resolve_candidate_path(pdir, str(ledger_data.get("canonical_path") or ""))
+            if resolved is not None:
+                return resolved
+
+    assets_dir = pdir / "07_assets"
+    for ext in (".png", ".webp", ".jpg", ".jpeg"):
+        cand = assets_dir / f"{aid}{ext}"
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def resolve_asset_rel_path(project_dir: Path, asset_id: str) -> str:
+    """Return POSIX relative path inside project_dir when found, absolute path if outside, or fallback .png."""
+    pdir_resolved = Path(project_dir).resolve()
+    found = resolve_asset_file(pdir_resolved, asset_id)
+    if found is None:
+        return f"07_assets/{str(asset_id).strip()}.png"
+    try:
+        return found.relative_to(pdir_resolved).as_posix()
+    except ValueError:
+        return str(found)
+
+
+def _sync_asset_manifest(
+    project_dir: Path,
+    asset_id: str,
+    dest_path: Path,
+    attempt_no: int,
+    model: str,
+) -> None:
+    manifest_path = Path(project_dir) / "asset_manifest.json"
+    if not manifest_path.is_file():
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(manifest, dict):
+        return
+
+    for sec in ("characters", "props", "scenes"):
+        if not isinstance(manifest.get(sec), dict):
+            manifest[sec] = {}
+
+    target_section = ""
+    for sec in ("characters", "props", "scenes"):
+        if asset_id in manifest[sec]:
+            target_section = sec
+            break
+    if not target_section:
+        low = asset_id.lower()
+        if low.startswith("prop"):
+            target_section = "props"
+        elif low.startswith(("char", "hero")):
+            target_section = "characters"
+        else:
+            target_section = "scenes"
+
+    pdir_resolved = Path(project_dir).resolve()
+    try:
+        canonical_str = dest_path.resolve().relative_to(pdir_resolved).as_posix()
+    except ValueError:
+        canonical_str = str(dest_path)
+
+    existing = manifest[target_section].get(asset_id)
+    entry = dict(existing) if isinstance(existing, dict) else {}
+    entry["status"] = "locked"
+    entry["canonical_path"] = canonical_str
+    entry["accepted_attempt"] = int(attempt_no)
+    entry["model"] = str(model or "")
+    manifest[target_section][asset_id] = entry
+    _atomic_write_json(manifest_path, manifest)
+
+
 def record_attempt_review(
     project_dir: Path,
     asset_id: str,
@@ -293,6 +410,13 @@ def record_attempt_review(
         shutil.copyfile(src, dest)
         state["accepted_attempt"] = int(attempt_no)
         state["canonical_path"] = str(dest)
+        _sync_asset_manifest(
+            Path(project_dir),
+            asset_id,
+            dest,
+            int(attempt_no),
+            str(target_rec.get("model") or ""),
+        )
 
     rejected_count = ledger._count_rejected(state["attempts"])
     state["rejected_count"] = rejected_count

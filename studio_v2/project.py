@@ -78,8 +78,9 @@ def init_v2_project(
         "shots": [
             {
                 "shot_id": "S01",
-                "duration_sec": 4.0,
+                "duration_sec": 5.0,
                 "ratio": "16:9",
+                "spatial_preset": "indoor_wooden",
                 "prompt": "Candlelit Tang dynasty wooden study, subtle camera push-in, crisp period props.",
                 "asset_refs": ["scene_s01_ref"],
                 "dialogue": "夜风起时，灯影忽然摇了一下。",

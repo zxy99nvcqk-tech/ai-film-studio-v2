@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.request
@@ -10,9 +11,41 @@ from pathlib import Path
 from typing import Any
 
 from .config import StudioConfig, load_studio_config, redact_secret
+from .local_image import resolve_asset_file, resolve_asset_rel_path
 
 MIN_SHOT_DURATION_SEC = 3.0
 MAX_SHOT_DURATION_SEC = 6.0
+
+MODEL_DURATION_BOUNDS: dict[str, tuple[int, int]] = {
+    "minimax-h3": (4, 15),
+    "minimax-h3-max": (5, 15),
+    "seedance-2-5": (4, 30),
+    "seedance-2-5-flash": (4, 30),
+    "seedance2": (4, 15),
+    "seedance2fast": (4, 15),
+    "seedance2mini": (4, 15),
+    "kling-4": (3, 30),
+    "kling-4-flash": (3, 20),
+    "kling": (3, 15),
+    "omni": (3, 10),
+    "happywan": (2, 45),
+    "magi-2": (4, 30),
+}
+
+
+def _default_resolution_for_model(model: str) -> str:
+    if (model or "").strip().lower() in ("minimax-h3", "minimax-h3-max"):
+        return "768p"
+    return "720p"
+
+
+def _mime_for_image(path: Path) -> str:
+    suf = path.suffix.lower()
+    if suf in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if suf == ".webp":
+        return "image/webp"
+    return "image/png"
 
 
 def load_shot_list(project_dir: Path) -> list[dict[str, Any]]:
@@ -83,7 +116,7 @@ class VideoProvider(ABC):
 
 
 class ChatCutVideoAdapter(VideoProvider):
-    """Generates ChatCut MCP Stage 13 plan: estimate_generation -> user gate -> submit_video."""
+    """Generates ChatCut MCP Stage 13 plan: push_asset -> estimate_generation -> user gate -> submit_video."""
 
     name = "chatcut_mcp"
 
@@ -98,41 +131,103 @@ class ChatCutVideoAdapter(VideoProvider):
         cfg: StudioConfig | None = None,
     ) -> dict[str, Any]:
         conf = cfg if cfg is not None else load_studio_config()
-        pdir = Path(project_dir)
+        pdir = Path(project_dir).resolve()
         raw_shots = shots if shots is not None else load_shot_list(pdir)
         valid_shots = validate_shots(raw_shots)
 
         chatcut_cfg = (conf.raw.get("video_providers") or {}).get("chatcut_mcp") or {}
-        chosen_model = model or str(chatcut_cfg.get("default_model") or "minimax-h3")
-        allowed_models = list(chatcut_cfg.get("models") or ["minimax-h3", "minimax-h3-max", "seedance-2-5", "kling-4"])
+        chosen_model = str(model or chatcut_cfg.get("default_model") or "minimax-h3").strip()
+        allowed_models = list(
+            chatcut_cfg.get("models") or ["minimax-h3", "minimax-h3-max", "seedance-2-5", "kling-4"]
+        )
+        bounds = MODEL_DURATION_BOUNDS.get(chosen_model.lower())
+
+        asset_ref_mapping: dict[str, dict[str, Any]] = {}
+        push_paths: list[str] = []
+        seen_push_paths: set[str] = set()
+        missing_ref_assets: list[str] = []
 
         steps: list[dict[str, Any]] = []
+        batch_entries: list[dict[str, Any]] = []
+
         for s in valid_shots:
             duration_sec = int(round(s["duration_sec"]))
+            if bounds is not None:
+                min_d, max_d = bounds
+                if duration_sec < min_d or duration_sec > max_d:
+                    raise ValueError(
+                        f"Shot '{s['shot_id']}' duration {duration_sec}s is unsupported by "
+                        f"ChatCut model '{chosen_model}' (allowed: {min_d}-{max_d}s). "
+                        f"Adjust duration_sec in shot_list.json or switch model."
+                    )
+
             ratio = str(s.get("ratio") or "16:9")
-            ref_images = [f"07_assets/{ref}.png" for ref in s["asset_refs"]]
+            resolution = str(s.get("resolution") or _default_resolution_for_model(chosen_model)).lower()
+            placeholders: list[str] = []
+
+            for ref in s["asset_refs"]:
+                placeholder = f"<ASSET_ID:{ref}>"
+                placeholders.append(placeholder)
+                if ref not in asset_ref_mapping:
+                    found = resolve_asset_file(pdir, ref)
+                    rel_path = resolve_asset_rel_path(pdir, ref)
+                    abs_path = str(found) if found is not None else str((pdir / rel_path).resolve())
+                    exists = found is not None
+                    asset_ref_mapping[ref] = {
+                        "placeholder": placeholder,
+                        "local_path": abs_path,
+                        "rel_path": rel_path,
+                        "exists": exists,
+                    }
+                    if exists:
+                        if abs_path not in seen_push_paths:
+                            seen_push_paths.add(abs_path)
+                            push_paths.append(abs_path)
+                    else:
+                        missing_ref_assets.append(ref)
+
+            submit_input: dict[str, Any] = {
+                "projectId": project_id,
+                "model": chosen_model,
+                "prompt": s["prompt"],
+                "durationSeconds": duration_sec,
+                "ratio": ratio,
+                "resolution": resolution,
+                "folder": "V2_Video",
+                "name": s["shot_id"],
+            }
+            if s.get("use_first_frame"):
+                submit_input["firstFrame"] = placeholders[0]
+            else:
+                submit_input["refImages"] = placeholders
+
+            batch_entries.append(
+                {
+                    "id": s["shot_id"],
+                    "tool": "submit_video",
+                    "input": submit_input,
+                }
+            )
             steps.append(
                 {
                     "shot_id": s["shot_id"],
                     "step_1_estimate": {
                         "tool": "estimate_generation",
                         "args": {
-                            "type": "video",
-                            "model": chosen_model,
-                            "duration": duration_sec,
-                            "aspectRatio": ratio,
+                            "projectId": project_id,
+                            "tool": "submit_video",
+                            "input": submit_input,
                         },
                     },
                     "step_2_user_confirmation_gate": True,
                     "step_3_submit": {
                         "tool": "submit_video",
+                        "args": submit_input,
+                    },
+                    "step_4_track_progress": {
+                        "tool": "track_progress",
                         "args": {
                             "projectId": project_id,
-                            "model": chosen_model,
-                            "prompt": s["prompt"],
-                            "duration": duration_sec,
-                            "aspectRatio": ratio,
-                            "referenceImages": ref_images,
                         },
                     },
                 }
@@ -146,6 +241,24 @@ class ChatCutVideoAdapter(VideoProvider):
             "require_cost_estimate": bool(chatcut_cfg.get("require_cost_estimate", True)),
             "require_user_confirmation": bool(chatcut_cfg.get("require_user_confirmation", True)),
             "shot_count": len(steps),
+            "missing_ref_assets": missing_ref_assets,
+            "step_0_push_assets": {
+                "tool": "push_asset",
+                "args": {
+                    "projectId": project_id,
+                    "filePath": push_paths,
+                    "folder": "V2_Refs",
+                    "mediaPoolVisibility": "hidden",
+                },
+                "asset_ref_mapping": asset_ref_mapping,
+            },
+            "batch_estimate": {
+                "tool": "estimate_generation",
+                "args": {
+                    "projectId": project_id,
+                    "entries": batch_entries,
+                },
+            },
             "steps": steps,
         }
         out_path = pdir / "07_assets" / "stage13_chatcut_video_plan.json"
@@ -164,21 +277,61 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         self,
         shot: dict[str, Any],
         model: str,
-    ) -> dict[str, Any]:
+        project_dir: Path,
+    ) -> tuple[dict[str, Any], bool]:
         payload: dict[str, Any] = {
             "model": model,
             "prompt": shot["prompt"],
             "duration": int(round(shot["duration_sec"])),
             "resolution": str(shot.get("resolution") or "768P"),
         }
-        first_frame = shot.get("first_frame") or f"07_assets/{shot['asset_refs'][0]}.png"
-        if first_frame:
-            payload["first_frame_image"] = str(first_frame)
-        return payload
+        explicit_first = shot.get("first_frame")
+        if explicit_first:
+            raw_ff = str(explicit_first)
+            if raw_ff.startswith(("http://", "https://", "data:")):
+                payload["first_frame_image"] = raw_ff
+                return payload, True
+            cand = Path(raw_ff)
+            if not cand.is_absolute():
+                cand = project_dir / cand
+            payload["first_frame_image"] = raw_ff
+            return payload, cand.is_file()
 
-    def _submit_live(self, payload: dict[str, Any], conf: StudioConfig) -> dict[str, Any]:
+        ref_id = shot["asset_refs"][0]
+        found = resolve_asset_file(project_dir, ref_id)
+        rel_path = resolve_asset_rel_path(project_dir, ref_id)
+        payload["first_frame_image"] = rel_path
+        return payload, (found is not None)
+
+    def _prepare_live_payload(self, payload: dict[str, Any], project_dir: Path) -> dict[str, Any]:
+        live_payload = dict(payload)
+        first_frame = str(live_payload.get("first_frame_image") or "").strip()
+        if first_frame and not first_frame.startswith(("http://", "https://", "data:")):
+            img_path = Path(first_frame)
+            if not img_path.is_absolute():
+                img_path = project_dir / img_path
+            if not img_path.is_file():
+                raise FileNotFoundError(
+                    f"first_frame_image not found on disk for live MiniMax submit: {img_path}"
+                )
+            mime = _mime_for_image(img_path)
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            live_payload["first_frame_image"] = f"data:{mime};base64,{b64}"
+        return live_payload
+
+    def _submit_live(
+        self,
+        payload: dict[str, Any],
+        conf: StudioConfig,
+        project_dir: Path | None = None,
+    ) -> dict[str, Any]:
         if not conf.minimax.api_key:
             raise RuntimeError("MINIMAX_API_KEY is not configured; use dry_run=True or set MINIMAX_API_KEY in .env")
+        live_payload = (
+            self._prepare_live_payload(payload, project_dir.resolve())
+            if project_dir is not None
+            else dict(payload)
+        )
         endpoint = conf.minimax.submit_endpoint
         if not endpoint.startswith("/"):
             endpoint = f"/{endpoint}"
@@ -191,7 +344,7 @@ class MiniMaxH3ApiAdapter(VideoProvider):
             headers["GroupId"] = conf.minimax.group_id
         req = urllib.request.Request(
             url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(live_payload, ensure_ascii=False).encode("utf-8"),
             headers=headers,
             method="POST",
         )
@@ -217,21 +370,22 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         cfg: StudioConfig | None = None,
     ) -> dict[str, Any]:
         conf = cfg if cfg is not None else load_studio_config()
-        pdir = Path(project_dir)
+        pdir = Path(project_dir).resolve()
         raw_shots = shots if shots is not None else load_shot_list(pdir)
         valid_shots = validate_shots(raw_shots)
         chosen_model = model or conf.minimax.default_model
 
         items: list[dict[str, Any]] = []
         for s in valid_shots:
-            payload = self._build_payload(s, chosen_model)
+            payload, exists = self._build_payload(s, chosen_model, pdir)
             entry: dict[str, Any] = {
                 "shot_id": s["shot_id"],
                 "dry_run": dry_run,
+                "first_frame_exists": exists,
                 "payload": payload,
             }
             if not dry_run:
-                entry["response"] = self._submit_live(payload, conf)
+                entry["response"] = self._submit_live(payload, conf, project_dir=pdir)
             items.append(entry)
 
         result = {
@@ -265,7 +419,7 @@ class ManualBatchAdapter(VideoProvider):
         cfg: StudioConfig | None = None,
     ) -> dict[str, Any]:
         conf = cfg if cfg is not None else load_studio_config()
-        pdir = Path(project_dir)
+        pdir = Path(project_dir).resolve()
         raw_shots = shots if shots is not None else load_shot_list(pdir)
         valid_shots = validate_shots(raw_shots)
         batch_cfg = (conf.raw.get("video_providers") or {}).get("manual_batch_export") or {}
@@ -280,11 +434,19 @@ class ManualBatchAdapter(VideoProvider):
         ]
         records: list[dict[str, Any]] = []
         for s in valid_shots:
-            refs = [f"07_assets/{ref}.png" for ref in s["asset_refs"]]
+            ref_items: list[dict[str, Any]] = []
+            ref_labels: list[str] = []
+            for ref in s["asset_refs"]:
+                found = resolve_asset_file(pdir, ref)
+                rel_path = resolve_asset_rel_path(pdir, ref)
+                ready = found is not None
+                ref_items.append({"asset_id": ref, "path": rel_path, "ready": ready})
+                ref_labels.append(f"{rel_path}（{'已就绪' if ready else '待生图'}）")
+            refs = [item["path"] for item in ref_items]
             md_lines.extend(
                 [
                     f"## {s['shot_id']} ({s['duration_sec']}s)",
-                    f"- **参考锚点图**: {', '.join(refs)}",
+                    f"- **参考锚点图**: {', '.join(ref_labels)}",
                     f"- **动态提示词**: {s['prompt']}",
                     "",
                 ]
@@ -294,6 +456,7 @@ class ManualBatchAdapter(VideoProvider):
                     "shot_id": s["shot_id"],
                     "duration_sec": s["duration_sec"],
                     "reference_images": refs,
+                    "reference_status": ref_items,
                     "prompt": s["prompt"],
                 }
             )

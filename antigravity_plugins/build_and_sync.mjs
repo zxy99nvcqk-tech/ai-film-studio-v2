@@ -195,9 +195,17 @@ ${target.bodyHtml}
 }
 
 const doSync = process.argv.includes("--sync");
+const onlyArg = process.argv.find((a) => a.startsWith("--only="));
+const onlyKey = onlyArg ? onlyArg.slice("--only=".length).trim() : "";
+const selectedTargets = onlyKey
+  ? TARGETS.filter((t) => t.key === onlyKey)
+  : TARGETS;
+if (!selectedTargets.length) {
+  throw new Error(`未找到目标插件: ${onlyKey}（可选 v1 / v2）`);
+}
 const pluginsRoot = path.join(os.homedir(), ".gemini", "config", "plugins");
 
-for (const target of TARGETS) {
+for (const target of selectedTargets) {
   const { pluginSrcDir, distDir } = await buildOne(target);
   if (doSync) {
     const installDir = path.join(pluginsRoot, target.installName);

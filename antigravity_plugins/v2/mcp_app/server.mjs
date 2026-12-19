@@ -59,6 +59,60 @@ const V2_ROOT = resolveV2Root();
 const PROJECTS_ROOT = path.join(V2_ROOT, "01_PROJECTS");
 const PYTHON_BIN = resolvePythonBin();
 const SLUG_RE = /^[a-zA-Z0-9_-]{1,48}$/;
+const ASSET_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function isValidAssetId(assetId) {
+  return ASSET_ID_RE.test(String(assetId || "").trim());
+}
+
+function parseCliJsonOutput(res) {
+  const raw = String(res.stdout || "").trim();
+  if (raw) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
+
+function buildZeroCostStageArgs(slug, action, option, model, projectId) {
+  const relProj = path.join("01_PROJECTS", slug);
+  if (action === "video-plan") {
+    const allowed = ["chatcut_mcp", "minimax_h3_api", "manual_batch_export"];
+    const provider = allowed.includes(option || "") ? option : "chatcut_mcp";
+    // Strictly never pass --live from MCP server or UI panel
+    const args = ["video-plan", "--project-dir", relProj, "--provider", provider];
+    if (model && String(model).trim()) {
+      args.push("--model", String(model).trim());
+    }
+    if (projectId && String(projectId).trim()) {
+      args.push("--project-id", String(projectId).trim());
+    }
+    return args;
+  }
+  if (action === "audio-plan") {
+    const args = ["audio-plan", "--project-dir", relProj];
+    if (projectId && String(projectId).trim()) {
+      args.push("--project-id", String(projectId).trim());
+    }
+    return args;
+  }
+  if (action === "audio-render") {
+    return ["audio-render", "--project-dir", relProj];
+  }
+  if (action === "build-srt") {
+    return ["build-srt", "--project-dir", relProj];
+  }
+  const allowed = ["chatcut_mcp", "fcpxml", "jianying_manifest"];
+  const adapter = allowed.includes(option || "") ? option : "chatcut_mcp";
+  const args = ["export-timeline", "--project-dir", relProj, "--adapter", adapter];
+  if (projectId && String(projectId).trim()) {
+    args.push("--project-id", String(projectId).trim());
+  }
+  return args;
+}
 
 function asJsonToolResult(obj) {
   return {
@@ -157,6 +211,7 @@ function listProjects() {
       "07_assets/stage13_minimax_h3_payloads.json",
       "07_assets/stage13_video_batch.json",
       "08_audio/chatcut_audio_unification_plan.json",
+      "08_audio/subtitles.srt",
       "09_edit/chatcut_assembly_plan.json",
       "09_edit/timeline.fcpxml",
       "09_edit/jianying_pack.json",
@@ -199,6 +254,7 @@ function getProjectDetail(slug) {
     "07_assets/stage13_video_batch.json",
     "08_audio/cast_voices.json",
     "08_audio/foley_cues.json",
+    "08_audio/subtitles.srt",
     "08_audio/chatcut_audio_unification_plan.json",
     "09_edit/chatcut_assembly_plan.json",
     "09_edit/timeline.fcpxml",
@@ -378,7 +434,7 @@ registerAppTool(
     description: "Generate zero-cost Stage 13 (dry-run), Stage 14, or Stage 15 plans.",
     inputSchema: {
       slug: z.string(),
-      action: z.enum(["video-plan", "audio-plan", "export-timeline"]),
+      action: z.enum(["video-plan", "audio-plan", "audio-render", "build-srt", "export-timeline"]),
       option: z.string().optional(),
     },
     _meta: { ui: { visibility: ["app"] } },
@@ -388,31 +444,12 @@ registerAppTool(
     if (!pdir || !fs.existsSync(pdir)) {
       return asJsonToolResult({ ok: false, error: `项目不存在: ${slug}` });
     }
-    const relProj = path.join("01_PROJECTS", slug);
-    let cliArgs = [];
-    if (action === "video-plan") {
-      const allowed = ["chatcut_mcp", "minimax_h3_api", "manual_batch_export"];
-      const provider = allowed.includes(option || "") ? option : "chatcut_mcp";
-      // Strictly never pass --live from UI panel
-      cliArgs = ["video-plan", "--project-dir", relProj, "--provider", provider];
-    } else if (action === "audio-plan") {
-      cliArgs = ["audio-plan", "--project-dir", relProj];
-    } else {
-      const allowed = ["chatcut_mcp", "fcpxml", "jianying_manifest"];
-      const adapter = allowed.includes(option || "") ? option : "chatcut_mcp";
-      cliArgs = ["export-timeline", "--project-dir", relProj, "--adapter", adapter];
-    }
-
-    const res = await runCli(cliArgs, 20000);
+    const cliArgs = buildZeroCostStageArgs(slug, action, option, "", "");
+    const res = await runCli(cliArgs, 60000);
     if (!res.ok) {
       return asJsonToolResult({ ok: false, error: res.stderr || res.stdout || "执行失败" });
     }
-    let outputJson = null;
-    try {
-      outputJson = JSON.parse((res.stdout || "").trim());
-    } catch {
-      outputJson = { raw: res.stdout };
-    }
+    const outputJson = parseCliJsonOutput(res) || { raw: res.stdout };
     return asJsonToolResult({
       ok: true,
       action,
@@ -420,6 +457,221 @@ registerAppTool(
       result: outputJson,
       detail: getProjectDetail(slug),
     });
+  }
+);
+
+// Model-callable tools running outside the terminal sandbox (eliminating 127.0.0.1 HTTP 400 blocks)
+server.registerTool(
+  "v2_health",
+  {
+    title: "V2 环境探活",
+    description:
+      "探测本地 8000 文案服务、8189 生图服务、FFmpeg 与 FFprobe 在线状态及可用模型列表（只读，不泄露密钥、不触发推理）。",
+    inputSchema: {},
+  },
+  async () => asJsonToolResult(await getHealth())
+);
+
+server.registerTool(
+  "v2_init_project",
+  {
+    title: "V2 初始化项目",
+    description: "在 01_PROJECTS/<slug> 下创建兼容 V1 六大规范文件与 V2 动态目录的新短剧项目。",
+    inputSchema: {
+      slug: z.string().describe("项目目录名（仅限英文、数字、下划线或连字符，1-48 位）"),
+      overwrite: z.boolean().optional(),
+    },
+  },
+  async ({ slug, overwrite }) => {
+    const pdir = safeProjectDir(slug);
+    if (!pdir) {
+      return asJsonToolResult({
+        ok: false,
+        error: "项目名只允许英文、数字、下划线或连字符（1-48 位）",
+      });
+    }
+    const args = ["init", "--slug", slug, "--root-dir", "01_PROJECTS"];
+    if (overwrite) args.push("--overwrite");
+    const res = await runCli(args, 15000);
+    const parsed = parseCliJsonOutput(res);
+    if (!res.ok) {
+      return asJsonToolResult(parsed || { ok: false, error: res.stderr || res.stdout || "init failed" });
+    }
+    return asJsonToolResult({
+      ok: true,
+      slug,
+      project_dir: parsed?.project_dir || pdir,
+      detail: getProjectDetail(slug),
+    });
+  }
+);
+
+server.registerTool(
+  "v2_local_llm",
+  {
+    title: "V2 调用本地文案模型",
+    description:
+      "直连本地 8000 文案服务按角色路由推理（copywriting->tenet, analysis->qwen4-35b, routing->qwen3.8-flash-next），自动剥离 <think> 块。",
+    inputSchema: {
+      role: z.enum(["copywriting", "analysis", "routing"]).default("copywriting"),
+      prompt: z.string().min(1),
+      system: z.string().optional(),
+      model: z.string().optional(),
+    },
+  },
+  async ({ role, prompt, system, model }) => {
+    const args = ["llm", "--role", role, "--prompt", prompt];
+    if (system && system.trim()) args.push("--system", system);
+    if (model && model.trim()) args.push("--model", model.trim());
+    const res = await runCli(args, 200000);
+    const parsed = parseCliJsonOutput(res);
+    return asJsonToolResult(
+      parsed || { ok: res.ok, error: res.stderr || res.stdout || "llm call failed" }
+    );
+  }
+);
+
+server.registerTool(
+  "v2_img_gen",
+  {
+    title: "V2 本地 8189 生图抽卡",
+    description:
+      "在指定项目内调用本地 8189 生图服务生成下一张抽卡资产（1-4 次 z-image-turbo，5-10 次自动升档 qwen-image-2.1-uncensored），并写入十次抽卡台账。",
+    inputSchema: {
+      slug: z.string(),
+      asset_id: z.string(),
+      prompt: z.string().min(1),
+      ratio: z.string().optional(),
+      size: z.string().optional(),
+      force_hq: z.boolean().optional(),
+    },
+  },
+  async ({ slug, asset_id, prompt, ratio, size, force_hq }) => {
+    const pdir = safeProjectDir(slug);
+    if (!pdir || !fs.existsSync(pdir)) {
+      return asJsonToolResult({ ok: false, error: `项目不存在或名称非法: ${slug}` });
+    }
+    if (!isValidAssetId(asset_id)) {
+      return asJsonToolResult({ ok: false, error: `asset_id 非法: ${asset_id}` });
+    }
+    const args = [
+      "img-gen",
+      "--project-dir",
+      path.join("01_PROJECTS", slug),
+      "--asset-id",
+      asset_id,
+      "--prompt",
+      prompt,
+      "--ratio",
+      ratio || "16:9",
+    ];
+    if (size && size.trim()) args.push("--size", size.trim());
+    if (force_hq) args.push("--force-hq");
+    const res = await runCli(args, 310000);
+    const parsed = parseCliJsonOutput(res);
+    if (!res.ok) {
+      return asJsonToolResult(parsed || { ok: false, error: res.stderr || res.stdout || "img-gen failed" });
+    }
+    return asJsonToolResult({ ok: true, attempt: parsed });
+  }
+);
+
+server.registerTool(
+  "v2_img_review",
+  {
+    title: "V2 审核生图抽卡",
+    description:
+      "记录某次本地生图抽卡的验收结果。accepted=true 会自动晋升复制到 07_assets/ 并同步回写 asset_manifest.json 的真实后缀与 locked 状态。",
+    inputSchema: {
+      slug: z.string(),
+      asset_id: z.string(),
+      attempt: z.number().int().min(1),
+      accepted: z.boolean(),
+      feedback: z.string().optional(),
+    },
+  },
+  async ({ slug, asset_id, attempt, accepted, feedback }) => {
+    const pdir = safeProjectDir(slug);
+    if (!pdir || !fs.existsSync(pdir)) {
+      return asJsonToolResult({ ok: false, error: `项目不存在或名称非法: ${slug}` });
+    }
+    if (!isValidAssetId(asset_id)) {
+      return asJsonToolResult({ ok: false, error: `asset_id 非法: ${asset_id}` });
+    }
+    const args = [
+      "img-review",
+      "--project-dir",
+      path.join("01_PROJECTS", slug),
+      "--asset-id",
+      asset_id,
+      "--attempt",
+      String(attempt),
+      accepted ? "--accept" : "--reject",
+      "--feedback",
+      feedback || "",
+    ];
+    const res = await runCli(args, 20000);
+    const parsed = parseCliJsonOutput(res);
+    if (!res.ok) {
+      return asJsonToolResult(parsed || { ok: false, error: res.stderr || res.stdout || "img-review failed" });
+    }
+    return asJsonToolResult({ ok: true, ledger: parsed });
+  }
+);
+
+server.registerTool(
+  "v2_img_gate",
+  {
+    title: "V2 检查十次抽卡熔断门禁",
+    description: "校验某资产是否已累计被驳回满 10 次本地抽卡。未满 10 次返回 unlocked: false。",
+    inputSchema: {
+      slug: z.string(),
+      asset_id: z.string(),
+    },
+  },
+  async ({ slug, asset_id }) => {
+    const pdir = safeProjectDir(slug);
+    if (!pdir || !fs.existsSync(pdir)) {
+      return asJsonToolResult({ unlocked: false, error: `项目不存在或名称非法: ${slug}` });
+    }
+    if (!isValidAssetId(asset_id)) {
+      return asJsonToolResult({ unlocked: false, error: `asset_id 非法: ${asset_id}` });
+    }
+    const res = await runCli(
+      ["img-gate", "--project-dir", path.join("01_PROJECTS", slug), "--asset-id", asset_id],
+      15000
+    );
+    const parsed = parseCliJsonOutput(res);
+    return asJsonToolResult(parsed || { unlocked: false, error: res.stderr || res.stdout || "img-gate failed" });
+  }
+);
+
+server.registerTool(
+  "v2_stage_action",
+  {
+    title: "V2 阶段 13-15 零费用执行器",
+    description:
+      "生成阶段 13 视频计划（严格零费用 dry-run，绝不传 --live）、阶段 14 音频计划/空间混音渲染/SRT 字幕，或阶段 15 剪辑导出（chatcut_mcp/fcpxml/jianying_manifest）。",
+    inputSchema: {
+      slug: z.string(),
+      action: z.enum(["video-plan", "audio-plan", "audio-render", "build-srt", "export-timeline"]),
+      option: z.string().optional(),
+      model: z.string().optional(),
+      project_id: z.string().optional(),
+    },
+  },
+  async ({ slug, action, option, model, project_id }) => {
+    const pdir = safeProjectDir(slug);
+    if (!pdir || !fs.existsSync(pdir)) {
+      return asJsonToolResult({ ok: false, error: `项目不存在或名称非法: ${slug}` });
+    }
+    const cliArgs = buildZeroCostStageArgs(slug, action, option, model, project_id);
+    const res = await runCli(cliArgs, 60000);
+    const parsed = parseCliJsonOutput(res);
+    if (!res.ok) {
+      return asJsonToolResult(parsed || { ok: false, error: res.stderr || res.stdout || "stage action failed" });
+    }
+    return asJsonToolResult({ ok: true, action, option: option || "", result: parsed });
   }
 );
 

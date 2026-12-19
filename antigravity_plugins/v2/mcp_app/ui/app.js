@@ -217,6 +217,8 @@ function renderWorkspace() {
         <button type="button" class="action-btn" data-action="video-plan" data-option="minimax_h3_api">13. MiniMax H3 Dry-Run</button>
         <button type="button" class="action-btn" data-action="video-plan" data-option="manual_batch_export">13. 网页端外发清单</button>
         <button type="button" class="action-btn" data-action="audio-plan" data-option="">14. 空间声场 &amp; Foley 计划</button>
+        <button type="button" class="action-btn" data-action="build-srt" data-option="">14. 生成 SRT 字幕</button>
+        <button type="button" class="action-btn" data-action="audio-render" data-option="">14. 执行 FFmpeg 空间混音</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="chatcut_mcp">15. ChatCut 时间线计划</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="fcpxml">15. 导出 FCPXML 1.10</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="jianying_manifest">15. 导出剪映清单</button>
