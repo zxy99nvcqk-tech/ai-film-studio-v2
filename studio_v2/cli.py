@@ -10,7 +10,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .audio_pipeline import build_audio_plan, build_subtitles_srt, run_spatial_audio
+from .audio_pipeline import (
+    build_audio_plan,
+    build_minimax_tts_plan,
+    build_subtitles_srt,
+    run_spatial_audio,
+)
 from .config import load_studio_config
 from .editor_bridge import export_timeline
 from .local_image import (
@@ -22,7 +27,7 @@ from .local_image import (
 )
 from .local_llm import chat, check_llm_health, expand_shot_prompts
 from .project import init_v2_project
-from .video_router import get_video_provider, load_shot_list
+from .video_router import MiniMaxH3ApiAdapter, fetch_minimax_videos, get_video_provider, load_shot_list
 
 
 def _find_binary(name: str) -> str | None:
@@ -120,10 +125,47 @@ def _cmd_img_gate(args: argparse.Namespace) -> int:
 def _cmd_video_plan(args: argparse.Namespace) -> int:
     cfg = load_studio_config()
     provider = get_video_provider(args.provider)
-    res = provider.build_plan(
+    if isinstance(provider, MiniMaxH3ApiAdapter):
+        res = provider.build_plan(
+            Path(args.project_dir),
+            model=args.model,
+            project_id=args.project_id,
+            dry_run=not args.live,
+            wait=args.wait,
+            cfg=cfg,
+        )
+    else:
+        res = provider.build_plan(
+            Path(args.project_dir),
+            model=args.model,
+            project_id=args.project_id,
+            dry_run=not args.live,
+            cfg=cfg,
+        )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_video_fetch(args: argparse.Namespace) -> int:
+    cfg = load_studio_config()
+    res = fetch_minimax_videos(
+        Path(args.project_dir),
+        force=args.force,
+        poll_interval_sec=args.poll_interval,
+        timeout_sec=args.timeout,
+        cfg=cfg,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_tts_plan(args: argparse.Namespace) -> int:
+    cfg = load_studio_config()
+    if args.provider != "minimax_tts":
+        raise ValueError(f"Unsupported tts provider '{args.provider}'. Available: ['minimax_tts']")
+    res = build_minimax_tts_plan(
         Path(args.project_dir),
         model=args.model,
-        project_id=args.project_id,
         dry_run=not args.live,
         cfg=cfg,
     )
@@ -199,11 +241,14 @@ def _cmd_expand_shots(args: argparse.Namespace) -> int:
 
 def _cmd_export_timeline(args: argparse.Namespace) -> int:
     cfg = load_studio_config()
+    ffmpeg_bin = _find_binary("ffmpeg") or "ffmpeg"
     res = export_timeline(
         Path(args.project_dir),
         adapter=args.adapter,
         project_id=args.project_id,
         cfg=cfg,
+        render=args.render,
+        ffmpeg_bin=ffmpeg_bin,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -254,6 +299,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_vp.add_argument("--model", default=None)
     p_vp.add_argument("--project-id", default="<CHATCUT_PROJECT_ID>")
     p_vp.add_argument("--live", action="store_true", help="Submit live HTTP request (MiniMax API)")
+    p_vp.add_argument("--wait", action="store_true", help="Poll and download finished MP4s after live MiniMax submit")
+
+    p_vf = sub.add_parser("video-fetch", help="Poll and download previously submitted MiniMax video tasks")
+    p_vf.add_argument("--project-dir", required=True)
+    p_vf.add_argument("--force", action="store_true", help="Re-download even if local MP4 already exists")
+    p_vf.add_argument("--poll-interval", type=float, default=None)
+    p_vf.add_argument("--timeout", type=float, default=None)
+
+    p_tp = sub.add_parser("tts-plan", help="Generate optional Stage 14 MiniMax TTS plan or submit live")
+    p_tp.add_argument("--project-dir", required=True)
+    p_tp.add_argument("--provider", default="minimax_tts", choices=["minimax_tts"])
+    p_tp.add_argument("--model", default=None)
+    p_tp.add_argument("--live", action="store_true", help="Submit live HTTP request (MiniMax TTS API)")
 
     p_ap = sub.add_parser("audio-plan", help="Generate Stage 14 spatial FFmpeg & ChatCut audio plan")
     p_ap.add_argument("--project-dir", required=True)
@@ -270,10 +328,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_es = sub.add_parser("expand-shots", help="Expand shot prompts using local copywriting LLM")
     p_es.add_argument("--project-dir", required=True)
 
-    p_et = sub.add_parser("export-timeline", help="Export Stage 15 timeline (chatcut_mcp/fcpxml/jianying_manifest)")
+    p_et = sub.add_parser("export-timeline", help="Export Stage 15 timeline (chatcut_mcp/fcpxml/jianying_manifest/direct_mp4)")
     p_et.add_argument("--project-dir", required=True)
     p_et.add_argument("--adapter", default="chatcut_mcp")
     p_et.add_argument("--project-id", default="<CHATCUT_PROJECT_ID>")
+    p_et.add_argument("--render", action="store_true", help="Run FFmpeg to render final MP4 (direct_mp4 only)")
 
     return parser
 
@@ -289,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
         "img-review": _cmd_img_review,
         "img-gate": _cmd_img_gate,
         "video-plan": _cmd_video_plan,
+        "video-fetch": _cmd_video_fetch,
+        "tts-plan": _cmd_tts_plan,
         "audio-plan": _cmd_audio_plan,
         "audio-render": _cmd_audio_render,
         "build-srt": _cmd_build_srt,

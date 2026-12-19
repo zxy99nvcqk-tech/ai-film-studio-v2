@@ -147,6 +147,7 @@ function renderWorkspace() {
 
   if (state.activeTab === "env") {
     const h = state.health || {};
+    const mm = h.config?.minimax || {};
     body.innerHTML = `
       <div class="card">
         <strong>本地 8000 文案服务</strong>
@@ -160,6 +161,11 @@ function renderWorkspace() {
         <strong>FFmpeg / FFprobe</strong>
         <div class="muted">ffmpeg: ${escapeHtml(h.binaries?.ffmpeg?.path || "缺失")}</div>
         <div class="muted">ffprobe: ${escapeHtml(h.binaries?.ffprobe?.path || "缺失")}</div>
+      </div>
+      <div class="card">
+        <strong>MiniMax 云端 API（可选并行管线）</strong>
+        <div class="muted">密钥状态: ${mm.api_key_set ? "已配置（.env）" : "未配置"} · 地址: ${escapeHtml(mm.base_url || "https://api.minimax.chat/v1")}</div>
+        <div class="muted">视频模型: ${escapeHtml(mm.default_model || "MiniMax-Hailuo-2.3")} · 配音模型: ${escapeHtml(mm.tts_model || "speech-02-hd")}</div>
       </div>
     `;
     return;
@@ -217,11 +223,14 @@ function renderWorkspace() {
         <button type="button" class="action-btn" data-action="video-plan" data-option="minimax_h3_api">13. MiniMax H3 Dry-Run</button>
         <button type="button" class="action-btn" data-action="video-plan" data-option="manual_batch_export">13. 网页端外发清单</button>
         <button type="button" class="action-btn" data-action="audio-plan" data-option="">14. 空间声场 &amp; Foley 计划</button>
+        <button type="button" class="action-btn" data-action="tts-plan" data-option="minimax_tts">14. MiniMax 配音 Dry-Run</button>
         <button type="button" class="action-btn" data-action="build-srt" data-option="">14. 生成 SRT 字幕</button>
         <button type="button" class="action-btn" data-action="audio-render" data-option="">14. 执行 FFmpeg 空间混音</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="chatcut_mcp">15. ChatCut 时间线计划</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="fcpxml">15. 导出 FCPXML 1.10</button>
         <button type="button" class="action-btn" data-action="export-timeline" data-option="jianying_manifest">15. 导出剪映清单</button>
+        <button type="button" class="action-btn" data-action="export-timeline" data-option="direct_mp4">15. 直出 MP4 合成计划</button>
+        <button type="button" class="action-btn amber" data-action="render-mp4" data-option="direct_mp4">15. 一键合成 MP4 成片</button>
       </div>
     </div>
     <div class="btn-grid">

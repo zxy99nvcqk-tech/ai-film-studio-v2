@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -319,6 +323,25 @@ class MiniMaxH3ApiAdapter(VideoProvider):
             live_payload["first_frame_image"] = f"data:{mime};base64,{b64}"
         return live_payload
 
+    def _headers(self, conf: StudioConfig) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {conf.minimax.api_key}",
+        }
+        if conf.minimax.group_id:
+            headers["GroupId"] = conf.minimax.group_id
+        return headers
+
+    def _check_base_resp(self, data: dict[str, Any], conf: StudioConfig, context: str) -> None:
+        base_resp = data.get("base_resp")
+        if isinstance(base_resp, dict) and "status_code" in base_resp:
+            code = base_resp.get("status_code")
+            if code not in (0, "0", None):
+                msg = str(base_resp.get("status_msg") or "unknown error")
+                raise RuntimeError(
+                    redact_secret(f"MiniMax {context} failed (status_code={code}): {msg}", conf.minimax.api_key)
+                )
+
     def _submit_live(
         self,
         payload: dict[str, Any],
@@ -336,21 +359,15 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         if not endpoint.startswith("/"):
             endpoint = f"/{endpoint}"
         url = f"{conf.minimax.base_url}{endpoint}"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {conf.minimax.api_key}",
-        }
-        if conf.minimax.group_id:
-            headers["GroupId"] = conf.minimax.group_id
         req = urllib.request.Request(
             url,
             data=json.dumps(live_payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
+            headers=self._headers(conf),
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
-                return json.loads(resp.read().decode("utf-8", errors="replace"))
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             raise RuntimeError(
@@ -358,6 +375,175 @@ class MiniMaxH3ApiAdapter(VideoProvider):
             ) from exc
         except Exception as exc:
             raise RuntimeError(redact_secret(str(exc), conf.minimax.api_key)) from exc
+        if isinstance(data, dict):
+            self._check_base_resp(data, conf, "video_generation")
+        return data
+
+    def query_task(self, task_id: str, conf: StudioConfig) -> dict[str, Any]:
+        """Query MiniMax asynchronous video generation task status."""
+        if not conf.minimax.api_key:
+            raise RuntimeError("MINIMAX_API_KEY is not configured; cannot query MiniMax task")
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id must be non-empty")
+        endpoint = conf.minimax.query_endpoint
+        if not endpoint.startswith("/"):
+            endpoint = f"/{endpoint}"
+        qs = urllib.parse.urlencode({"task_id": tid})
+        url = f"{conf.minimax.base_url}{endpoint}?{qs}"
+        req = urllib.request.Request(url, headers=self._headers(conf), method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(
+                redact_secret(f"MiniMax query HTTP {exc.code}: {err_body}", conf.minimax.api_key)
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(redact_secret(str(exc), conf.minimax.api_key)) from exc
+        if isinstance(data, dict):
+            self._check_base_resp(data, conf, "query_video_generation")
+        return data
+
+    def retrieve_file_url(self, file_id: str, conf: StudioConfig) -> str:
+        """Call MiniMax /files/retrieve to resolve a file_id into a temporary download_url."""
+        if not conf.minimax.api_key:
+            raise RuntimeError("MINIMAX_API_KEY is not configured; cannot retrieve MiniMax file")
+        fid = str(file_id or "").strip()
+        if not fid:
+            raise ValueError("file_id must be non-empty")
+        endpoint = conf.minimax.file_retrieve_endpoint
+        if not endpoint.startswith("/"):
+            endpoint = f"/{endpoint}"
+        qs = urllib.parse.urlencode({"file_id": fid})
+        url = f"{conf.minimax.base_url}{endpoint}?{qs}"
+        req = urllib.request.Request(url, headers=self._headers(conf), method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(
+                redact_secret(f"MiniMax file retrieve HTTP {exc.code}: {err_body}", conf.minimax.api_key)
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(redact_secret(str(exc), conf.minimax.api_key)) from exc
+        if isinstance(data, dict):
+            self._check_base_resp(data, conf, "files/retrieve")
+        file_obj = data.get("file") if isinstance(data, dict) else None
+        download_url = str((file_obj or {}).get("download_url") or "").strip()
+        if not download_url.startswith(("http://", "https://")):
+            raise RuntimeError(
+                redact_secret(
+                    f"MiniMax files/retrieve did not return a valid http(s) download_url for file_id={fid}",
+                    conf.minimax.api_key,
+                )
+            )
+        return download_url
+
+    def _extract_status_and_media(self, resp_data: dict[str, Any]) -> tuple[str, str, str]:
+        """Extract (status_lower, direct_url, file_id) from MiniMax query response variants."""
+        task_obj = resp_data.get("task") if isinstance(resp_data.get("task"), dict) else {}
+        status = str(resp_data.get("status") or task_obj.get("status") or "").strip().lower()
+        content_obj = task_obj.get("content") if isinstance(task_obj.get("content"), dict) else {}
+        direct_url = str(
+            content_obj.get("url")
+            or resp_data.get("download_url")
+            or resp_data.get("video_url")
+            or task_obj.get("download_url")
+            or task_obj.get("video_url")
+            or ""
+        ).strip()
+        if direct_url and not direct_url.startswith(("http://", "https://")):
+            direct_url = ""
+        file_id = str(resp_data.get("file_id") or task_obj.get("file_id") or "").strip()
+        return status, direct_url, file_id
+
+    def _download_binary_atomic(self, url: str, dest: Path, conf: StudioConfig) -> int:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data = resp.read()
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            raise RuntimeError(
+                redact_secret(f"Video download HTTP {exc.code}: {err_body}", conf.minimax.api_key)
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(redact_secret(str(exc), conf.minimax.api_key)) from exc
+        if not data:
+            raise RuntimeError(f"Downloaded video for {dest.name} is empty")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.stem}_", suffix=".tmp", dir=str(dest.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp_name, dest)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return len(data)
+
+    def poll_and_download(
+        self,
+        project_dir: Path,
+        *,
+        shot_id: str,
+        task_id: str,
+        conf: StudioConfig,
+        poll_interval_sec: float | None = None,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        """Poll MiniMax task until completion and download MP4 atomically to 07_assets/video/<shot_id>.mp4."""
+        pdir = Path(project_dir).resolve()
+        interval = float(conf.minimax.poll_interval_sec if poll_interval_sec is None else poll_interval_sec)
+        max_wait = float(conf.minimax.poll_timeout_sec if timeout_sec is None else timeout_sec)
+        deadline = time.monotonic() + max(0.0, max_wait)
+
+        last_status = ""
+        polls = 0
+        while True:
+            polls += 1
+            data = self.query_task(task_id, conf)
+            status, direct_url, file_id = self._extract_status_and_media(data)
+            last_status = status or last_status
+            if status in ("success", "succeeded"):
+                media_url = direct_url or (self.retrieve_file_url(file_id, conf) if file_id else "")
+                if not media_url:
+                    raise RuntimeError(
+                        redact_secret(
+                            f"MiniMax task {task_id} succeeded without download_url or file_id",
+                            conf.minimax.api_key,
+                        )
+                    )
+                dest = pdir / "07_assets" / "video" / f"{shot_id}.mp4"
+                byte_len = self._download_binary_atomic(media_url, dest, conf)
+                return {
+                    "shot_id": shot_id,
+                    "task_id": task_id,
+                    "status": "success",
+                    "polls": polls,
+                    "file_id": file_id,
+                    "downloaded_path": str(dest),
+                    "bytes": byte_len,
+                }
+            if status in ("fail", "failed", "error"):
+                raise RuntimeError(
+                    redact_secret(
+                        f"MiniMax task {task_id} for shot '{shot_id}' failed with status={status}",
+                        conf.minimax.api_key,
+                    )
+                )
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out waiting for MiniMax task {task_id} (shot '{shot_id}', last_status={last_status})"
+                )
+            if interval > 0:
+                time.sleep(interval)
 
     def build_plan(
         self,
@@ -367,6 +553,9 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         model: str | None = None,
         project_id: str = "<CHATCUT_PROJECT_ID>",
         dry_run: bool = True,
+        wait: bool = False,
+        poll_interval_sec: float | None = None,
+        timeout_sec: float | None = None,
         cfg: StudioConfig | None = None,
     ) -> dict[str, Any]:
         conf = cfg if cfg is not None else load_studio_config()
@@ -376,8 +565,17 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         chosen_model = model or conf.minimax.default_model
 
         items: list[dict[str, Any]] = []
+        ready_first_frames = 0
+        missing_first_frames: list[str] = []
+        total_duration_sec = 0.0
+
         for s in valid_shots:
+            total_duration_sec += float(s["duration_sec"])
             payload, exists = self._build_payload(s, chosen_model, pdir)
+            if exists:
+                ready_first_frames += 1
+            else:
+                missing_first_frames.append(s["shot_id"])
             entry: dict[str, Any] = {
                 "shot_id": s["shot_id"],
                 "dry_run": dry_run,
@@ -385,15 +583,36 @@ class MiniMaxH3ApiAdapter(VideoProvider):
                 "payload": payload,
             }
             if not dry_run:
-                entry["response"] = self._submit_live(payload, conf, project_dir=pdir)
+                resp = self._submit_live(payload, conf, project_dir=pdir)
+                entry["response"] = resp
+                task_id = str(resp.get("task_id") or "").strip() if isinstance(resp, dict) else ""
+                if wait and task_id:
+                    dl_info = self.poll_and_download(
+                        pdir,
+                        shot_id=s["shot_id"],
+                        task_id=task_id,
+                        conf=conf,
+                        poll_interval_sec=poll_interval_sec,
+                        timeout_sec=timeout_sec,
+                    )
+                    entry["download"] = dl_info
+                    entry["downloaded_path"] = dl_info["downloaded_path"]
             items.append(entry)
 
-        result = {
+        result: dict[str, Any] = {
             "provider": self.name,
             "base_url": conf.minimax.base_url,
             "model": chosen_model,
             "dry_run": dry_run,
             "shot_count": len(items),
+            "cost_gate_summary": {
+                "shot_count": len(items),
+                "total_duration_sec": round(total_duration_sec, 3),
+                "model": chosen_model,
+                "ready_first_frames": ready_first_frames,
+                "missing_first_frames": missing_first_frames,
+                "require_user_confirmation": True,
+            },
             "items": items,
         }
         out_path = pdir / "07_assets" / "stage13_minimax_h3_payloads.json"
@@ -401,6 +620,75 @@ class MiniMaxH3ApiAdapter(VideoProvider):
         out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         result["plan_path"] = str(out_path)
         return result
+
+
+def fetch_minimax_videos(
+    project_dir: Path,
+    *,
+    force: bool = False,
+    poll_interval_sec: float | None = None,
+    timeout_sec: float | None = None,
+    cfg: StudioConfig | None = None,
+) -> dict[str, Any]:
+    """Poll and download all submitted MiniMax video tasks from stage13_minimax_h3_payloads.json."""
+    conf = cfg if cfg is not None else load_studio_config()
+    pdir = Path(project_dir).resolve()
+    payloads_path = pdir / "07_assets" / "stage13_minimax_h3_payloads.json"
+    if not payloads_path.is_file():
+        raise FileNotFoundError(f"stage13_minimax_h3_payloads.json not found at {payloads_path}")
+    raw = json.loads(payloads_path.read_text(encoding="utf-8"))
+    adapter = MiniMaxH3ApiAdapter()
+
+    results: list[dict[str, Any]] = []
+    downloaded_count = 0
+    skipped_existing = 0
+    skipped_no_task = 0
+
+    for item in raw.get("items") or []:
+        shot_id = str(item.get("shot_id") or "").strip()
+        resp = item.get("response") if isinstance(item.get("response"), dict) else {}
+        task_id = str(resp.get("task_id") or item.get("task_id") or "").strip()
+        if not shot_id or not task_id:
+            skipped_no_task += 1
+            results.append({"shot_id": shot_id, "status": "skipped_no_task"})
+            continue
+        dest = pdir / "07_assets" / "video" / f"{shot_id}.mp4"
+        if dest.is_file() and dest.stat().st_size > 0 and not force:
+            skipped_existing += 1
+            results.append(
+                {
+                    "shot_id": shot_id,
+                    "task_id": task_id,
+                    "status": "skipped_existing",
+                    "downloaded_path": str(dest),
+                    "bytes": dest.stat().st_size,
+                }
+            )
+            continue
+        dl_info = adapter.poll_and_download(
+            pdir,
+            shot_id=shot_id,
+            task_id=task_id,
+            conf=conf,
+            poll_interval_sec=poll_interval_sec,
+            timeout_sec=timeout_sec,
+        )
+        downloaded_count += 1
+        results.append(dl_info)
+
+    summary = {
+        "ok": True,
+        "provider": adapter.name,
+        "downloaded_count": downloaded_count,
+        "skipped_existing": skipped_existing,
+        "skipped_no_task": skipped_no_task,
+        "results": results,
+    }
+    out_path = pdir / "07_assets" / "stage13_minimax_downloads.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    summary["output_path"] = str(out_path)
+    return summary
 
 
 class ManualBatchAdapter(VideoProvider):

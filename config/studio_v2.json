@@ -56,7 +56,13 @@
       "base_url": "https://api.minimax.chat/v1",
       "default_model": "MiniMax-Hailuo-2.3",
       "submit_endpoint": "/video_generation",
-      "query_endpoint": "/query/video_generation"
+      "query_endpoint": "/query/video_generation",
+      "file_retrieve_endpoint": "/files/retrieve",
+      "tts_endpoint": "/t2a_v2",
+      "tts_model": "speech-02-hd",
+      "default_voice_id": "male-qn-qingse",
+      "poll_interval_sec": 10,
+      "poll_timeout_sec": 600
     },
     "manual_batch_export": {
       "supported_targets": ["seedance", "kling", "veo", "minimax_h3"]
@@ -75,6 +81,6 @@
   },
   "editor_adapters": {
     "default": "chatcut_mcp",
-    "supported": ["chatcut_mcp", "fcpxml", "jianying_manifest"]
+    "supported": ["chatcut_mcp", "fcpxml", "jianying_manifest", "direct_mp4"]
   }
 }

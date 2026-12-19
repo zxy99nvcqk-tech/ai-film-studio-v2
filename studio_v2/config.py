@@ -178,12 +178,19 @@ class MiniMaxConfig:
     default_model: str = "MiniMax-Hailuo-2.3"
     submit_endpoint: str = "/video_generation"
     query_endpoint: str = "/query/video_generation"
+    file_retrieve_endpoint: str = "/files/retrieve"
+    tts_endpoint: str = "/t2a_v2"
+    tts_model: str = "speech-02-hd"
+    default_voice_id: str = "male-qn-qingse"
+    poll_interval_sec: int = 10
+    poll_timeout_sec: int = 600
 
     def __repr__(self) -> str:
         masked = "***" if self.api_key else ""
         return (
             f"MiniMaxConfig(base_url={self.base_url!r}, api_key={masked!r}, "
-            f"group_id={self.group_id!r}, default_model={self.default_model!r})"
+            f"group_id={self.group_id!r}, default_model={self.default_model!r}, "
+            f"tts_model={self.tts_model!r})"
         )
 
     def public_dict(self) -> dict[str, Any]:
@@ -192,6 +199,8 @@ class MiniMaxConfig:
             "api_key_set": bool(self.api_key),
             "group_id_set": bool(self.group_id),
             "default_model": self.default_model,
+            "tts_model": self.tts_model,
+            "default_voice_id": self.default_voice_id,
         }
 
 
@@ -291,6 +300,12 @@ def load_studio_config(
         default_model=str(mm_raw.get("default_model") or "MiniMax-Hailuo-2.3"),
         submit_endpoint=str(mm_raw.get("submit_endpoint") or "/video_generation"),
         query_endpoint=str(mm_raw.get("query_endpoint") or "/query/video_generation"),
+        file_retrieve_endpoint=str(mm_raw.get("file_retrieve_endpoint") or "/files/retrieve"),
+        tts_endpoint=str(mm_raw.get("tts_endpoint") or "/t2a_v2"),
+        tts_model=_pick_str("MINIMAX_TTS_MODEL", dotenv_map, mm_raw.get("tts_model"), "speech-02-hd"),
+        default_voice_id=_pick_str("MINIMAX_DEFAULT_VOICE_ID", dotenv_map, mm_raw.get("default_voice_id"), "male-qn-qingse"),
+        poll_interval_sec=_pick_int("MINIMAX_POLL_INTERVAL_SEC", dotenv_map, mm_raw.get("poll_interval_sec"), 10),
+        poll_timeout_sec=_pick_int("MINIMAX_POLL_TIMEOUT_SEC", dotenv_map, mm_raw.get("poll_timeout_sec"), 600),
     )
 
     return StudioConfig(llm=llm_cfg, image=img_cfg, minimax=mm_cfg, raw=raw)

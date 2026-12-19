@@ -31,19 +31,23 @@ python3 -m studio_v2.cli img-gen --project-dir 01_PROJECTS/demo_drama --asset-id
 python3 -m studio_v2.cli img-review --project-dir 01_PROJECTS/demo_drama --asset-id scene_s01_ref --attempt 1 --reject --feedback "道具不对"
 python3 -m studio_v2.cli img-gate --project-dir 01_PROJECTS/demo_drama --asset-id scene_s01_ref
 
-# 5. 生成阶段 13 视频计划（对齐现役 ChatCut MCP：push_asset -> estimate_generation -> submit_video）
+# 5. 生成阶段 13 视频计划（保留 ChatCut 主通道；可选 MiniMax 云端直连 --live --wait 或事后 video-fetch）
 python3 -m studio_v2.cli video-plan --project-dir 01_PROJECTS/demo_drama --provider chatcut_mcp
+python3 -m studio_v2.cli video-plan --project-dir 01_PROJECTS/demo_drama --provider minimax_h3_api
+python3 -m studio_v2.cli video-fetch --project-dir 01_PROJECTS/demo_drama
 
-# 6. 阶段 14 音频计划、FFmpeg 空间混音渲染与 SRT 字幕生成
+# 6. 阶段 14 音频计划（含可选 MiniMax TTS dry-run）、FFmpeg 空间混音渲染与 SRT 字幕生成
 python3 -m studio_v2.cli audio-plan --project-dir 01_PROJECTS/demo_drama
+python3 -m studio_v2.cli tts-plan --project-dir 01_PROJECTS/demo_drama
 python3 -m studio_v2.cli audio-render --project-dir 01_PROJECTS/demo_drama
 python3 -m studio_v2.cli build-srt --project-dir 01_PROJECTS/demo_drama
 
-# 7. 导出阶段 15 剪辑时间线（chatcut_mcp / fcpxml / jianying_manifest）
+# 7. 导出阶段 15 剪辑时间线（chatcut_mcp / fcpxml / jianying_manifest / direct_mp4）
 python3 -m studio_v2.cli export-timeline --project-dir 01_PROJECTS/demo_drama --adapter fcpxml
+python3 -m studio_v2.cli export-timeline --project-dir 01_PROJECTS/demo_drama --adapter direct_mp4 --render
 ```
 
-> 提示：在 Antigravity 对话内建议直接调用 `v2_*` MCP 工具；剪映/CapCut 原生可打开草稿请优先使用 ChatCut 的 `export(format="jianying")`。
+> 提示：在 Antigravity 对话内建议直接调用 `v2_*` MCP 工具；剪映/CapCut 原生可打开草稿请优先使用 ChatCut 的 `export(format="jianying")`。`minimax_h3_api`、`tts-plan` 与 `direct_mp4` 为并列可选管线（需在 `.env` 配置 `MINIMAX_API_KEY`），不影响原有 ChatCut / FCPXML / 剪映流程；`--live` 付费请求仅在人工确认后由 CLI 显式触发。
 
 ## 插件构建与同步
 

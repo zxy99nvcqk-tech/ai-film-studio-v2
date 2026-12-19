@@ -6,6 +6,8 @@ import base64
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -15,6 +17,7 @@ from unittest.mock import patch
 
 from studio_v2.audio_pipeline import (
     build_audio_plan,
+    build_minimax_tts_plan,
     build_spatial_ffmpeg_cmd,
     build_subtitles_srt,
     run_spatial_audio,
@@ -32,7 +35,7 @@ from studio_v2.local_image import (
 )
 from studio_v2.local_llm import chat, check_llm_health, strip_think_blocks
 from studio_v2.project import init_v2_project
-from studio_v2.video_router import get_video_provider, validate_shots
+from studio_v2.video_router import fetch_minimax_videos, get_video_provider, validate_shots
 
 FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 1200
 FAKE_WEBP = b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 1200
@@ -422,6 +425,191 @@ class TestProjectVideoAudioEditor(unittest.TestCase):
             roles = [t["role"] for t in jy_res["tracks"]]
             self.assertEqual(roles, ["V1_video", "A1_dialogue", "A2_foley", "subtitles"])
             self.assertTrue(Path(jy_res["output_path"]).is_file())
+
+
+class TestMiniMaxCloudAndDirectMp4(unittest.TestCase):
+    def test_minimax_video_poll_download_resume_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "01_PROJECTS"
+            cfg = _make_cfg(Path(td))
+            pdir = init_v2_project("mm_cloud_demo", root)
+            (pdir / "07_assets" / "scene_s01_ref.png").write_bytes(FAKE_PNG)
+
+            # Dry-run exposes cost_gate_summary without calling network
+            dry = get_video_provider("minimax_h3_api").build_plan(pdir, dry_run=True, cfg=cfg)
+            self.assertEqual(dry["cost_gate_summary"]["shot_count"], 1)
+            self.assertEqual(dry["cost_gate_summary"]["total_duration_sec"], 5.0)
+            self.assertEqual(dry["cost_gate_summary"]["ready_first_frames"], 1)
+            self.assertTrue(dry["cost_gate_summary"]["require_user_confirmation"])
+
+            call_seq: list[str] = []
+            fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 128
+
+            def fake_urlopen(req, timeout=None):
+                url = req.full_url
+                call_seq.append(url)
+                if url.endswith("/video_generation"):
+                    return _FakeHTTPResponse(
+                        json.dumps({"task_id": "t_001", "base_resp": {"status_code": 0, "status_msg": "success"}}).encode("utf-8")
+                    )
+                if "/query/video_generation" in url:
+                    return _FakeHTTPResponse(
+                        json.dumps({"status": "Success", "file_id": "f_999", "base_resp": {"status_code": 0}}).encode("utf-8")
+                    )
+                if "/files/retrieve" in url:
+                    return _FakeHTTPResponse(
+                        json.dumps({"file": {"download_url": "https://cdn.example.com/clip.mp4"}, "base_resp": {"status_code": 0}}).encode("utf-8")
+                    )
+                if url == "https://cdn.example.com/clip.mp4":
+                    return _FakeHTTPResponse(fake_mp4, content_type="video/mp4")
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch("studio_v2.video_router.urllib.request.urlopen", side_effect=fake_urlopen):
+                live = get_video_provider("minimax_h3_api").build_plan(
+                    pdir,
+                    dry_run=False,
+                    wait=True,
+                    poll_interval_sec=0.0,
+                    timeout_sec=5.0,
+                    cfg=cfg,
+                )
+            dl_path = Path(live["items"][0]["downloaded_path"])
+            self.assertTrue(dl_path.is_file())
+            self.assertEqual(dl_path.read_bytes(), fake_mp4)
+            self.assertTrue(any("/files/retrieve" in u for u in call_seq))
+
+            # fetch_minimax_videos skips existing file cleanly
+            resumed = fetch_minimax_videos(pdir, force=False, cfg=cfg)
+            self.assertEqual(resumed["downloaded_count"], 0)
+            self.assertEqual(resumed["skipped_existing"], 1)
+            self.assertTrue(Path(resumed["output_path"]).is_file())
+
+            # Error redacts MINIMAX_API_KEY
+            def fake_err(req, timeout=None):
+                raise RuntimeError("boom with dummy-mm-key")
+
+            with patch("studio_v2.video_router.urllib.request.urlopen", side_effect=fake_err):
+                with self.assertRaises(RuntimeError) as ctx:
+                    get_video_provider("minimax_h3_api").query_task("t_err", cfg)
+            self.assertNotIn("dummy-mm-key", str(ctx.exception))
+
+    def test_minimax_tts_dry_run_live_hex_wav_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "01_PROJECTS"
+            cfg = _make_cfg(Path(td))
+            pdir = init_v2_project("mm_tts_demo", root)
+
+            dry = build_minimax_tts_plan(pdir, dry_run=True, cfg=cfg)
+            self.assertTrue(dry["dry_run"])
+            self.assertEqual(dry["cost_gate_summary"]["dialogue_count"], 1)
+            self.assertGreater(dry["cost_gate_summary"]["total_chars"], 0)
+            self.assertEqual(dry["items"][0]["payload"]["voice_setting"]["voice_id"], "male-qn-qingse")
+            self.assertTrue(Path(dry["plan_path"]).is_file())
+
+            fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+
+            def fake_tts_urlopen(req, timeout=None):
+                body = json.loads(req.data.decode("utf-8"))
+                self.assertEqual(body["audio_setting"]["format"], "wav")
+                resp = {
+                    "data": {"audio": fake_wav.hex()},
+                    "base_resp": {"status_code": 0, "status_msg": "success"},
+                }
+                return _FakeHTTPResponse(json.dumps(resp).encode("utf-8"))
+
+            with patch("studio_v2.audio_pipeline.urllib.request.urlopen", side_effect=fake_tts_urlopen):
+                live = build_minimax_tts_plan(pdir, dry_run=False, cfg=cfg)
+            out_wav = Path(live["items"][0]["response"]["output_wav"])
+            self.assertTrue(out_wav.is_file())
+            self.assertEqual(out_wav.read_bytes(), fake_wav)
+
+            def fake_tts_err(req, timeout=None):
+                raise RuntimeError("tts failed dummy-mm-key")
+
+            with patch("studio_v2.audio_pipeline.urllib.request.urlopen", side_effect=fake_tts_err):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_minimax_tts_plan(pdir, dry_run=False, cfg=cfg)
+            self.assertNotIn("dummy-mm-key", str(ctx.exception))
+
+    def test_direct_mp4_plan_missing_error_and_real_ffmpeg_render(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "01_PROJECTS"
+            cfg = _make_cfg(Path(td))
+            pdir = init_v2_project("direct_mp4_demo", root)
+
+            shots_data = {
+                "shots": [
+                    {
+                        "shot_id": "S01",
+                        "duration_sec": 1.0,
+                        "ratio": "16:9",
+                        "prompt": "test shot 1",
+                        "asset_refs": ["scene_s01_ref"],
+                        "dialogue": "第一句测试台词",
+                    },
+                    {
+                        "shot_id": "S02",
+                        "duration_sec": 1.0,
+                        "ratio": "16:9",
+                        "prompt": "test shot 2",
+                        "asset_refs": ["scene_s01_ref"],
+                        "dialogue": "第二句测试台词",
+                    },
+                ]
+            }
+            (pdir / "shot_list.json").write_text(json.dumps(shots_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            plan = export_timeline(pdir, adapter="direct_mp4", render=False, cfg=cfg)
+            self.assertFalse(plan["rendered"])
+            self.assertEqual(len(plan["media_readiness"]["video_missing"]), 2)
+            self.assertTrue(Path(plan["output_path"]).is_file())
+
+            with self.assertRaises(FileNotFoundError):
+                export_timeline(pdir, adapter="direct_mp4", render=True, cfg=cfg)
+
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                self.skipTest("ffmpeg not installed on host")
+
+            vid_dir = pdir / "07_assets" / "video"
+            vid_dir.mkdir(parents=True, exist_ok=True)
+            for sid, color in (("S01", "navy"), ("S02", "maroon")):
+                subprocess.run(
+                    [
+                        ffmpeg_bin, "-y",
+                        "-f", "lavfi", "-i", f"color=c={color}:s=320x180:d=1:r=24",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                        str(vid_dir / f"{sid}.mp4"),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+
+            raw_dir = pdir / "08_audio" / "raw_lines"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [
+                    ffmpeg_bin, "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=0.8",
+                    "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le",
+                    str(raw_dir / "S01.wav"),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            build_subtitles_srt(pdir, use_llm=False, cfg=cfg)
+
+            rendered = export_timeline(
+                pdir,
+                adapter="direct_mp4",
+                render=True,
+                ffmpeg_bin=ffmpeg_bin,
+                cfg=cfg,
+            )
+            self.assertTrue(rendered["rendered"])
+            mp4_path = Path(rendered["output_mp4_path"])
+            self.assertTrue(mp4_path.is_file())
+            self.assertGreater(mp4_path.stat().st_size, 0)
 
 
 if __name__ == "__main__":

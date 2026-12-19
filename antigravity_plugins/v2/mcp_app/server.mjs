@@ -99,13 +99,24 @@ function buildZeroCostStageArgs(slug, action, option, model, projectId) {
     }
     return args;
   }
+  if (action === "tts-plan") {
+    // Strictly zero-cost dry-run; never pass --live from MCP server or UI panel
+    const args = ["tts-plan", "--project-dir", relProj, "--provider", "minimax_tts"];
+    if (model && String(model).trim()) {
+      args.push("--model", String(model).trim());
+    }
+    return args;
+  }
   if (action === "audio-render") {
     return ["audio-render", "--project-dir", relProj];
   }
   if (action === "build-srt") {
     return ["build-srt", "--project-dir", relProj];
   }
-  const allowed = ["chatcut_mcp", "fcpxml", "jianying_manifest"];
+  if (action === "render-mp4") {
+    return ["export-timeline", "--project-dir", relProj, "--adapter", "direct_mp4", "--render"];
+  }
+  const allowed = ["chatcut_mcp", "fcpxml", "jianying_manifest", "direct_mp4"];
   const adapter = allowed.includes(option || "") ? option : "chatcut_mcp";
   const args = ["export-timeline", "--project-dir", relProj, "--adapter", adapter];
   if (projectId && String(projectId).trim()) {
@@ -209,12 +220,15 @@ function listProjects() {
     const artifacts = [
       "07_assets/stage13_chatcut_video_plan.json",
       "07_assets/stage13_minimax_h3_payloads.json",
+      "07_assets/stage13_minimax_downloads.json",
       "07_assets/stage13_video_batch.json",
       "08_audio/chatcut_audio_unification_plan.json",
+      "08_audio/minimax_tts_plan.json",
       "08_audio/subtitles.srt",
       "09_edit/chatcut_assembly_plan.json",
       "09_edit/timeline.fcpxml",
       "09_edit/jianying_pack.json",
+      "09_edit/direct_mp4_assembly_plan.json",
     ].filter((rel) => fs.existsSync(path.join(pdir, rel)));
 
     return {
@@ -250,15 +264,18 @@ function getProjectDetail(slug) {
   const candidateArtifacts = [
     "07_assets/stage13_chatcut_video_plan.json",
     "07_assets/stage13_minimax_h3_payloads.json",
+    "07_assets/stage13_minimax_downloads.json",
     "07_assets/stage13_video_batch.md",
     "07_assets/stage13_video_batch.json",
     "08_audio/cast_voices.json",
     "08_audio/foley_cues.json",
     "08_audio/subtitles.srt",
     "08_audio/chatcut_audio_unification_plan.json",
+    "08_audio/minimax_tts_plan.json",
     "09_edit/chatcut_assembly_plan.json",
     "09_edit/timeline.fcpxml",
     "09_edit/jianying_pack.json",
+    "09_edit/direct_mp4_assembly_plan.json",
   ];
   const stageFiles = [];
   for (const rel of candidateArtifacts) {
@@ -431,10 +448,10 @@ registerAppTool(
   "app_v2_run_action",
   {
     title: "Run Zero-Cost V2 Stage Plan",
-    description: "Generate zero-cost Stage 13 (dry-run), Stage 14, or Stage 15 plans.",
+    description: "Generate zero-cost Stage 13 (dry-run), Stage 14 (including minimax_tts dry-run), Stage 15 plans, or local FFmpeg direct MP4 render.",
     inputSchema: {
       slug: z.string(),
-      action: z.enum(["video-plan", "audio-plan", "audio-render", "build-srt", "export-timeline"]),
+      action: z.enum(["video-plan", "audio-plan", "tts-plan", "audio-render", "build-srt", "export-timeline", "render-mp4"]),
       option: z.string().optional(),
     },
     _meta: { ui: { visibility: ["app"] } },
@@ -445,7 +462,8 @@ registerAppTool(
       return asJsonToolResult({ ok: false, error: `项目不存在: ${slug}` });
     }
     const cliArgs = buildZeroCostStageArgs(slug, action, option, "", "");
-    const res = await runCli(cliArgs, 60000);
+    const timeoutMs = action === "render-mp4" ? 180000 : 60000;
+    const res = await runCli(cliArgs, timeoutMs);
     if (!res.ok) {
       return asJsonToolResult({ ok: false, error: res.stderr || res.stdout || "执行失败" });
     }
@@ -651,10 +669,10 @@ server.registerTool(
   {
     title: "V2 阶段 13-15 零费用执行器",
     description:
-      "生成阶段 13 视频计划（严格零费用 dry-run，绝不传 --live）、阶段 14 音频计划/空间混音渲染/SRT 字幕，或阶段 15 剪辑导出（chatcut_mcp/fcpxml/jianying_manifest）。",
+      "生成阶段 13 视频计划（严格零费用 dry-run，绝不传 --live）、阶段 14 音频计划（含 MiniMax TTS dry-run）/空间混音渲染/SRT 字幕，阶段 15 剪辑导出（chatcut_mcp/fcpxml/jianying_manifest/direct_mp4），或纯本地 FFmpeg 合成 MP4 成片（render-mp4）。",
     inputSchema: {
       slug: z.string(),
-      action: z.enum(["video-plan", "audio-plan", "audio-render", "build-srt", "export-timeline"]),
+      action: z.enum(["video-plan", "audio-plan", "tts-plan", "audio-render", "build-srt", "export-timeline", "render-mp4"]),
       option: z.string().optional(),
       model: z.string().optional(),
       project_id: z.string().optional(),
@@ -666,7 +684,8 @@ server.registerTool(
       return asJsonToolResult({ ok: false, error: `项目不存在或名称非法: ${slug}` });
     }
     const cliArgs = buildZeroCostStageArgs(slug, action, option, model, project_id);
-    const res = await runCli(cliArgs, 60000);
+    const timeoutMs = action === "render-mp4" ? 180000 : 60000;
+    const res = await runCli(cliArgs, timeoutMs);
     const parsed = parseCliJsonOutput(res);
     if (!res.ok) {
       return asJsonToolResult(parsed || { ok: false, error: res.stderr || res.stdout || "stage action failed" });
